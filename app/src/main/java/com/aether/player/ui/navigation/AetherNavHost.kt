@@ -10,6 +10,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.aether.player.player.ui.PlayerScreen
 import com.aether.player.ui.library.LibraryScreen
+import com.aether.player.ui.settings.SettingsScreen
 
 data class ExternalPlaybackRequest(
     val uri: String,
@@ -18,6 +19,7 @@ data class ExternalPlaybackRequest(
 
 private object Routes {
     const val LIBRARY = "library"
+    const val SETTINGS = "settings"
     const val PLAYER = "player?mediaKey={mediaKey}&uri={uri}&title={title}"
 
     fun player(mediaKey: String, uri: String, title: String?): String {
@@ -39,28 +41,31 @@ fun AetherNavHost(
         val req = externalRequest ?: return@LaunchedEffect
         navController.navigate(
             Routes.player(mediaKey = req.uri, uri = req.uri, title = req.title),
-        ) {
-            launchSingleTop = true
-        }
+        ) { launchSingleTop = true }
         onExternalRequestConsumed()
     }
 
-    NavHost(
-        navController = navController,
-        startDestination = Routes.LIBRARY,
-    ) {
+    NavHost(navController = navController, startDestination = Routes.LIBRARY) {
         composable(Routes.LIBRARY) {
             LibraryScreen(
                 onPlayVideo = { video ->
                     navController.navigate(
-                        Routes.player(
-                            mediaKey = video.mediaKey,
-                            uri = video.contentUri,
-                            title = video.title,
-                        ),
+                        Routes.player(mediaKey = video.mediaKey, uri = video.contentUri, title = video.title),
                     )
                 },
+                onPlayStream = { uri, title ->
+                    navController.navigate(
+                        Routes.player(mediaKey = uri, uri = uri, title = title),
+                    )
+                },
+                onOpenSettings = {
+                    navController.navigate(Routes.SETTINGS)
+                },
             )
+        }
+
+        composable(Routes.SETTINGS) {
+            SettingsScreen(onBack = { navController.popBackStack() })
         }
 
         composable(
@@ -73,8 +78,7 @@ fun AetherNavHost(
         ) { backStackEntry ->
             val mediaKey = Uri.decode(backStackEntry.arguments?.getString("mediaKey").orEmpty())
             val uri = Uri.decode(backStackEntry.arguments?.getString("uri").orEmpty())
-            val title = Uri.decode(backStackEntry.arguments?.getString("title").orEmpty())
-                .ifBlank { null }
+            val title = Uri.decode(backStackEntry.arguments?.getString("title").orEmpty()).ifBlank { null }
 
             PlayerScreen(
                 mediaKey = mediaKey,

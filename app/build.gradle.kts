@@ -18,8 +18,8 @@ android {
         applicationId = "com.aether.player"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0-phase1"
+        versionCode = 2
+        versionName = "1.0.0"
 
         ndk {
             // Omit 32-bit x86 bloat; keep arm64-v8a, armeabi-v7a, x86_64
@@ -39,8 +39,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // Sign with debug key temporarily so release builds can be verified locally;
-            // replace with production keystore before store distribution.
             signingConfig = signingConfigs.getByName("debug")
         }
     }
@@ -64,6 +62,12 @@ android {
             excludes += listOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
                 "/META-INF/DEPENDENCIES",
+                "/META-INF/versions/**",
+                "/META-INF/BCKEY.*",
+                "/META-INF/INDEX.LIST",
+                "/META-INF/*.SF",
+                "/META-INF/*.DSA",
+                "/META-INF/*.RSA",
                 "DebugProbesKt.bin",
             )
         }
@@ -76,6 +80,7 @@ kotlin {
         freeCompilerArgs.addAll(
             "-opt-in=androidx.compose.material3.ExperimentalMaterial3Api",
             "-opt-in=kotlinx.coroutines.FlowPreview",
+            "-opt-in=androidx.media3.common.util.UnstableApi",
         )
     }
 }
@@ -89,9 +94,11 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.fragment.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.biometric)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
@@ -113,9 +120,10 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.coil.video)
 
-    // Included for Phase 2 MediaSessionService foundation (zero runtime overhead in Phase 1)
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.common)
+
+    implementation(libs.smbj)
 
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)

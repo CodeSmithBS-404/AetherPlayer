@@ -4,7 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -12,11 +11,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.aether.player.core.model.AppSettings
 import com.aether.player.ui.navigation.AetherNavHost
 import com.aether.player.ui.navigation.ExternalPlaybackRequest
 import com.aether.player.ui.theme.AetherTheme
 
-class MainActivity : ComponentActivity() {
+/**
+ * Extends [FragmentActivity] so AndroidX `BiometricPrompt` works seamlessly inside the Private Vault.
+ */
+class MainActivity : FragmentActivity() {
 
     private var externalRequest by mutableStateOf<ExternalPlaybackRequest?>(null)
 
@@ -31,8 +36,11 @@ class MainActivity : ComponentActivity() {
 
         handleViewIntent(intent)
 
+        val prefs = (application as AetherApplication).userPreferences
+
         setContent {
-            AetherTheme {
+            val settings by prefs.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
+            AetherTheme(accent = settings.oledAccent) {
                 AetherNavHost(
                     externalRequest = externalRequest,
                     onExternalRequestConsumed = { externalRequest = null },
@@ -51,10 +59,7 @@ class MainActivity : ComponentActivity() {
         if (intent?.action != Intent.ACTION_VIEW) return
         val uri: Uri = intent.data ?: return
         val title = resolveDisplayName(uri)
-        externalRequest = ExternalPlaybackRequest(
-            uri = uri.toString(),
-            title = title,
-        )
+        externalRequest = ExternalPlaybackRequest(uri = uri.toString(), title = title)
     }
 
     private fun resolveDisplayName(uri: Uri): String? {
@@ -62,9 +67,7 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                     ?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            return cursor.getString(0)
-                        }
+                        if (cursor.moveToFirst()) return cursor.getString(0)
                     }
             }
         }

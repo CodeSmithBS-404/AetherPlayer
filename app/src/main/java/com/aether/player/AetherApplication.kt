@@ -12,7 +12,7 @@ import com.aether.player.data.local.AetherDatabase
 import com.aether.player.data.media.MediaStoreScanner
 import com.aether.player.data.prefs.UserPreferences
 import com.aether.player.data.repository.VideoRepository
-
+import com.aether.player.data.vault.VaultRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,6 +30,9 @@ class AetherApplication : Application(), SingletonImageLoader.Factory {
     lateinit var userPreferences: UserPreferences
         private set
 
+    lateinit var vaultRepository: VaultRepository
+        private set
+
     override fun onCreate() {
         super.onCreate()
         database = AetherDatabase.create(this)
@@ -38,17 +41,12 @@ class AetherApplication : Application(), SingletonImageLoader.Factory {
             mediaStoreScanner = MediaStoreScanner(contentResolver),
         )
         userPreferences = UserPreferences(this)
+        vaultRepository = VaultRepository(this)
     }
 
-    /**
-     * Bounded memory (15%) and disk (64 MB) video thumbnail cache via Coil 3.
-     * Prevents unbounded RAM/storage growth on large libraries.
-     */
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         return ImageLoader.Builder(context)
-            .components {
-                add(VideoFrameDecoder.Factory())
-            }
+            .components { add(VideoFrameDecoder.Factory()) }
             .memoryCache {
                 MemoryCache.Builder()
                     .maxSizePercent(context, 0.15)

@@ -1,0 +1,376 @@
+package com.aether.player.ui.settings
+
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.aether.player.AetherApplication
+import com.aether.player.core.model.AppSettings
+import com.aether.player.core.model.AudioOutputMode
+import com.aether.player.core.model.BackgroundPlayMode
+import com.aether.player.core.model.HwDecMode
+import com.aether.player.core.model.OledAccent
+import com.aether.player.core.model.VideoQualityMode
+import com.aether.player.ui.theme.OledBlack
+import com.aether.player.ui.theme.OledBorder
+import com.aether.player.ui.theme.OledSurface
+import com.aether.player.ui.theme.OledSurfaceContainer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+
+@Composable
+fun SettingsScreen(
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val app = context.applicationContext as AetherApplication
+    val prefs = app.userPreferences
+    val settings by prefs.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
+    val scope = rememberCoroutineScope()
+
+    val shaderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val copied = withContext(Dispatchers.IO) {
+                    val name = runCatching {
+                        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                    }.getOrNull() ?: "custom_shader.glsl"
+                    val dir = File(context.filesDir, "shaders").apply { mkdirs() }
+                    val dest = File(dir, name.replace(Regex("""[^a-zA-Z0-9._-]"""), "_"))
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(dest).use { out -> input.copyTo(out) }
+                    }
+                    dest.absolutePath to name
+                }
+                prefs.setCustomShader(copied.first, copied.second, true)
+            }
+        }
+    }
+
+    Scaffold(
+        containerColor = OledBlack,
+        topBar = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(OledSurface)
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
+                }
+                Text("Settings", style = MaterialTheme.typography.headlineSmall)
+            }
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item { Spacer(Modifier.height(4.dp)) }
+
+            // Appearance / OLED Accent
+            item {
+                SettingsSection("OLED Appearance") {
+                    Text("Accent Color (Pure #000000 preserved)", style = MaterialTheme.typography.bodyMedium)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(OledAccent.entries) { accent ->
+                            val selected = settings.oledAccent == accent
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (selected) Color(accent.hex).copy(alpha = 0.22f) else OledBlack)
+                                    .border(1.dp, if (selected) Color(accent.hex) else OledBorder, RoundedCornerShape(50))
+                                    .clickable { scope.launch { prefs.setOledAccent(accent) } }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(Modifier.size(12.dp).clip(CircleShape).background(Color(accent.hex)))
+                                Text(accent.label, style = MaterialTheme.typography.labelMedium, color = Color.White)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Playback & Decoder Engine
+            item {
+                SettingsSection("Decoder & Visual Pipeline") {
+                    Text("Hardware Decoder Mode", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(HwDecMode.entries) { mode ->
+                            FilterChip(
+                                selected = settings.hwdecMode == mode,
+                                onClick = { scope.launch { prefs.setHwDecMode(mode) } },
+                                label = { Text(mode.label) },
+                            )
+                        }
+                    }
+                    Text("Rendering Pipeline", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(VideoQualityMode.entries) { mode ->
+                            FilterChip(
+                                selected = settings.videoQualityMode == mode,
+                                onClick = { scope.launch { prefs.setVideoQualityMode(mode) } },
+                                label = { Text(mode.label) },
+                            )
+                        }
+                    }
+                    SettingsSwitch("Debanding (Dark Scenes)", "Smooths gradient banding in anime/HDR", settings.debandEnabled) {
+                        scope.launch { prefs.setDebandEnabled(it) }
+                    }
+                    SettingsSwitch("Display Refresh-Rate Matching", "Matches panel Hz to 24/25/30/60fps video", settings.autoMatchFrameRate) {
+                        scope.launch { prefs.setAutoMatchFrameRate(it) }
+                    }
+                    SettingsSwitch("Intro / Outro Skip Chip", "Auto-detect OP/ED/Intro MKV chapters", settings.autoSkipIntroHint) {
+                        scope.launch { prefs.setAutoSkipIntroHint(it) }
+                    }
+                }
+            }
+
+            // Custom GLSL Shader Loader
+            item {
+                SettingsSection("Custom GLSL Shaders (Anime4K / Sharpen)") {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onClick = { shaderPicker.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(settings.customShaderName ?: "Load .glsl / .hook Shader")
+                        }
+                        if (settings.customShaderPath != null) {
+                            IconButton(onClick = { scope.launch { prefs.setCustomShader(null, null, false) } }) {
+                                Icon(Icons.Rounded.Delete, "Clear shader", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    if (settings.customShaderPath != null) {
+                        SettingsSwitch("Enable Custom Shader", "Off by default for max battery life", settings.customShaderEnabled) {
+                            scope.launch { prefs.setCustomShaderEnabled(it) }
+                        }
+                    }
+                }
+            }
+
+            // Audio & Bluetooth Lip-Sync Profiles
+            item {
+                SettingsSection("Audio & Bluetooth Lip-Sync") {
+                    Text("Audio Output Backend", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AudioOutputMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = settings.audioOutputMode == mode,
+                                onClick = { scope.launch { prefs.setAudioOutputMode(mode) } },
+                                label = { Text(mode.label) },
+                            )
+                        }
+                    }
+                    SettingsSwitch("200% Software Volume Boost", "Soft-clipped with alimiter when > 100%", settings.volumeBoostEnabled) {
+                        scope.launch { prefs.setVolumeBoostEnabled(it) }
+                    }
+                    if (settings.bluetoothProfiles.isNotEmpty()) {
+                        HorizontalDivider(color = OledBorder)
+                        Text("Saved Device Lip-Sync Profiles", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        settings.bluetoothProfiles.forEach { profile ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.BluetoothAudio, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(profile.deviceName, style = MaterialTheme.typography.bodyMedium, color = Color.White, modifier = Modifier.weight(1f))
+                                Text("${if (profile.delayMs >= 0) "+" else ""}${profile.delayMs} ms", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                                IconButton(onClick = { scope.launch { prefs.deleteBluetoothProfile(profile.deviceKey) } }) {
+                                    Icon(Icons.Rounded.Delete, "Delete profile", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Background Play
+            item {
+                SettingsSection("Zero-Video Background Play") {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(BackgroundPlayMode.entries) { mode ->
+                            FilterChip(
+                                selected = settings.backgroundPlayMode == mode,
+                                onClick = { scope.launch { prefs.setBackgroundPlayMode(mode) } },
+                                label = { Text(mode.label) },
+                            )
+                        }
+                    }
+                    Text("Auto-Stop Paused Service (minutes)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf(1, 3, 5, 10, 0)) { mins ->
+                            FilterChip(
+                                selected = settings.idleStopMinutes == mins,
+                                onClick = { scope.launch { prefs.setIdleStopMinutes(mins) } },
+                                label = { Text(if (mins == 0) "Off" else "${mins}m") },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Gestures
+            item {
+                SettingsSection("Gestures & Controls") {
+                    SettingsSwitch("Enable Touch Gestures", "Brightness, volume boost, scrubbing, pinch-zoom, hold-2x", settings.gesturesEnabled) {
+                        scope.launch { prefs.setGesturesEnabled(it) }
+                    }
+                    Text("Double-Tap Seek Interval", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf(5, 10, 15, 30)) { sec ->
+                            FilterChip(
+                                selected = settings.doubleTapSeekSec == sec,
+                                onClick = { scope.launch { prefs.setDoubleTapSeekSec(sec) } },
+                                label = { Text("${sec}s") },
+                            )
+                        }
+                    }
+                    Text("Long-Press Speed", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf(1.5, 2.0, 2.5, 3.0)) { sp ->
+                            FilterChip(
+                                selected = settings.holdSpeed == sp,
+                                onClick = { scope.launch { prefs.setHoldSpeed(sp) } },
+                                label = { Text("${sp}x") },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Subtitles & Network Cache
+            item {
+                SettingsSection("Subtitles & Charset Repair") {
+                    Text("Font Size: ${settings.subFontSize}", style = MaterialTheme.typography.bodyMedium)
+                    Slider(
+                        value = settings.subFontSize.toFloat(),
+                        onValueChange = { scope.launch { prefs.setSubFontSize(it.toInt()) } },
+                        valueRange = 24f..80f,
+                    )
+                    Text("Outline Thickness: ${"%.1f".format(settings.subBorderSize)}", style = MaterialTheme.typography.bodyMedium)
+                    Slider(
+                        value = settings.subBorderSize,
+                        onValueChange = { scope.launch { prefs.setSubBorderSize(it) } },
+                        valueRange = 0f..6f,
+                    )
+                    Text("Vertical Position: ${settings.subPos}%", style = MaterialTheme.typography.bodyMedium)
+                    Slider(
+                        value = settings.subPos.toFloat(),
+                        onValueChange = { scope.launch { prefs.setSubPos(it.toInt()) } },
+                        valueRange = 50f..100f,
+                    )
+                    Text("Subtitle Encoding", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("auto", "UTF-8", "cp1252", "UTF-16", "Shift-JIS", "ISO-8859-1", "cp1251", "cp1256")) { cs ->
+                            FilterChip(
+                                selected = settings.subCharset == cs,
+                                onClick = { scope.launch { prefs.setSubCharset(cs) } },
+                                label = { Text(cs) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                SettingsSection("Network RAM Read-Ahead Cache") {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf(32, 64, 128, 256)) { mb ->
+                            FilterChip(
+                                selected = settings.networkCacheMb == mb,
+                                onClick = { scope.launch { prefs.setNetworkCacheMb(mb) } },
+                                label = { Text("${mb} MB") },
+                            )
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(28.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSection(title: String, content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(OledSurfaceContainer)
+            .border(0.5.dp, OledBorder, RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+        content()
+    }
+}
+
+@Composable
+private fun SettingsSwitch(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium.copy(color = Color.White, fontSize = 14.sp))
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp))
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}

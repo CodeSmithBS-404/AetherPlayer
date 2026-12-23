@@ -46,46 +46,37 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew assembleDebug --stacktrace
 
-      - name: Prepare fixed-name APK & release notes
-        id: release_meta
+      - name: Prepare AetherPlayer-debug.apk
         run: |
-          APK_SRC=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
-          cp "$APK_SRC" AetherPlayer-debug.apk
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk AetherPlayer-debug.apk
           ls -lh AetherPlayer-debug.apk
 
-          COMMIT_SHA=$(git rev-parse --short HEAD)
-          COMMIT_MSG=$(git log -1 --pretty=%B)
-          {
-            echo "sha=$COMMIT_SHA"
-            echo "notes<<RELEASE_NOTES_EOF"
-            echo "Automated debug build from commit \`${COMMIT_SHA}\` on \`main\`."
-            echo ""
-            echo "### Latest Commit"
-            echo "$COMMIT_MSG"
-            echo ""
-            echo "### Install"
-            echo "Download \`AetherPlayer-debug.apk\` below, tap to open it on your Android device, and allow installing unknown apps if prompted."
-            echo ""
-            echo "> Universal debug APK supporting \`arm64-v8a\`, \`armeabi-v7a\`, and \`x86_64\` (Android 8.0 / API 26+, 16 KB page-size compliant)."
-            echo "RELEASE_NOTES_EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Move rolling latest-debug tag to current commit
+      - name: Publish GitHub Release via native gh CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -fa latest-debug -m "AetherPlayer — Latest Debug Build (${{ steps.release_meta.outputs.sha }})"
-          git push origin refs/tags/latest-debug --force
+          COMMIT_MSG="$(git log -1 --pretty=%B)"
+          NOTES="Automated debug build from commit ${GITHUB_SHA}
 
-      - name: Publish rolling GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest-debug
-          name: "AetherPlayer — Latest Debug Build"
-          body: ${{ steps.release_meta.outputs.notes }}
-          files: AetherPlayer-debug.apk
-          prerelease: false
-          make_latest: true
+          ### Latest Commit
+          ${COMMIT_MSG}
+
+          ### Install
+          Tap \`AetherPlayer-debug.apk\` below and allow installing unknown apps if prompted. Universal APK for \`arm64-v8a\`, \`armeabi-v7a\`, and \`x86_64\` (Android 8.0 / API 26+)."
+
+          if gh release view latest-debug >/dev/null 2>&1; then
+            gh release upload latest-debug AetherPlayer-debug.apk --clobber
+            gh release edit latest-debug \
+              --title "AetherPlayer — Latest Debug Build" \
+              --notes "$NOTES" \
+              --latest
+          else
+            gh release create latest-debug AetherPlayer-debug.apk \
+              --title "AetherPlayer — Latest Debug Build" \
+              --latest \
+              --notes "$NOTES"
+          fi
 
       - name: Upload Debug APK backup artifact
         uses: actions/upload-artifact@v4

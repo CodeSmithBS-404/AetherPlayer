@@ -15,61 +15,51 @@
 
 Download the latest automatically built universal debug APK (`arm64-v8a`, `armeabi-v7a`, `x86_64`, 16 KB page-size compliant):
 
-**[Download `AetherPlayer-debug.apk` (Direct 1-Tap)](https://github.com/CodeSmithBS-404/AetherPlayer/releases/download/latest-debug/AetherPlayer-debug.apk)**
+**[⬇️ Download `AetherPlayer-debug.apk` (Direct 1-Tap)](https://github.com/CodeSmithBS-404/AetherPlayer/releases/download/latest-debug/AetherPlayer-debug.apk)**
 
 Secondary link: [Browse Latest Release & Build Notes](https://github.com/CodeSmithBS-404/AetherPlayer/releases/latest)
 
-**How to install:** Tap the downloaded `AetherPlayer-debug.apk` file on your Android phone (Android 8.0+) and allow **Install unknown apps** for your browser or file manager when prompted.
+**How to install:** Tap the downloaded `AetherPlayer-debug.apk` file on your Android device (Android 8.0+) and allow **Install unknown apps** when prompted.
 
 ---
 
-## Features
+## Features (Full v1.0 — Phases 1–4 Complete)
 
-### Implemented (Phase 1)
+### Phase 1 — Universal Core Engine & Instant OLED Library
+- **True `#000000` OLED Material 3 UI:** Edge-to-edge dark theme with selectable OLED accents (`Cyan`, `Emerald`, `Amber`, `Crimson`, `Violet`, `System Dynamic`).
+- **Scoped Storage & Intents:** Android 13+/14+ (`READ_MEDIA_VIDEO`, `READ_MEDIA_VISUAL_USER_SELECTED`), legacy API 26–32 fallback, and `ACTION_VIEW` filters for MKV, MP4, WebM, MOV, TS, M2TS, AVI, FLV, and HTTP/HTTPS streams.
+- **Fast Local Library:** Off-main-thread `MediaStore` scanner with foreground-only `ContentObserver` (`ON_START` → `ON_STOP`), **Continue Watching** carousel, **Folders** / **Series** / **All Videos** tabs, persistent sort chips, bounded Coil 3 thumbnail cache (15% RAM / 64 MB disk), and instant **Room SQLite FTS4** search.
+- **`libmpv` Zero-Copy Engine:** Prebuilt `io.github.midasvo:libmpv:1.5.1` (`mpv 0.42.0`, `FFmpeg 9.1`, `libass 0.17.5`, `libplacebo 7.387.0`, `dav1d 1.5.5`) on `SurfaceView` with `hwdec=mediacodec,mediacodec-copy`, `ao=audiotrack` matched to `PROPERTY_OUTPUT_SAMPLE_RATE`, seekable `local://` ContentResolver fallback, and per-video Room DB playback persistence.
 
-- **True `#000000` OLED Material 3 UI:** Edge-to-edge dark theme preserving pure `#000000` backgrounds even with Material You Dynamic Color accent blending (`AetherTheme`).
-- **Fast Local Library & Permissions:**
-  - Android 13+/14+ scoped media permissions (`READ_MEDIA_VIDEO`, `READ_MEDIA_VISUAL_USER_SELECTED`) and legacy storage fallback (`READ_EXTERNAL_STORAGE`, `maxSdkVersion="32"`).
-  - External `ACTION_VIEW` intent handling for `.mkv`, `.mp4`, `.webm`, `.mov`, `.ts`, `.m2ts`, `.avi`, `.flv`, and generic `video/*` files.
-  - Off-main-thread `MediaStore` scanner (`Dispatchers.IO`) with foreground-only `ContentObserver` registration (`ON_START` → `ON_STOP`).
-  - **Continue Watching** horizontal carousel with remaining-time and progress indicators plus resolution/container badges (`4K`, `1080p`, `MKV`, `MP4`).
-  - **Folders** and **All Videos** tabs with persistent sort options (`Newest`, `Name`, `Longest`, `Largest`) stored in DataStore Preferences.
-  - **Instant SQLite FTS4 Search:** Debounced full-text prefix search across titles, filenames, and folder names backed by Room's content-synced `videos_fts` virtual table.
-  - Bounded Coil 3 video thumbnail cache (15% memory cap, 64 MB disk cap) using `VideoFrameDecoder`.
-- **Universal Native Playback Engine (`libmpv`):**
-  - Prebuilt `io.github.midasvo:libmpv:1.5.1` bundling **mpv 0.42.0**, **FFmpeg 9.1**, **libass 0.17.5**, **libplacebo 7.387.0**, and **dav1d 1.5.5** — zero external codec packs required.
-  - **Zero-copy `SurfaceView`** rendering (never `TextureView`) with early `surfaceCreated` buffering to prevent cold-start attach races.
-  - **Hardware-first decoding:** `hwdec=mediacodec,mediacodec-copy`, `hwdec-codecs=all` — keeps video on the low-power MediaCodec ASIC independently of software audio decoding (AC3/EAC3/DTS/TrueHD/Opus/FLAC).
-  - **Zero-delay audio baseline:** `ao=audiotrack`, `video-sync=audio`, `audio-pitch-correction=yes`, matched to Android's hardware `PROPERTY_OUTPUT_SAMPLE_RATE`.
-  - Direct POSIX file path playback when readable, with a custom seekable `local://` `ContentResolver` + `FileChannel` stream protocol fallback for scoped-storage `content://` URIs.
-  - Native `.ass`/`.ssa` styling preservation (`sub-ass-override=no`, `sub-auto=fuzzy`).
-- **Floating Frosted-Glass Player HUD:**
-  - Safe-inset-aware translucent pill controls with auto-hide and immersive system bars.
-  - Live mini **Decoder & FPS Pill** (e.g., `HW • 24fps` or `SW`).
-  - Isolated leaf `ChapterAwareSeekBar` composable with overlaid MKV chapter tick marks (stops observing `time-pos` when the HUD hides to eliminate idle recomposition).
-  - **Audio Track**, **Subtitle Track**, and **Chapters** modal bottom sheets.
-  - **Aspect Ratio** cycling (`Fit`, `Fill`, `Crop`, `16:9`, `21:9`, `Stretch`) and **Orientation** toggle without tearing down the Activity or `SurfaceView`.
-- **Per-Video Room DB Persistence:** Saves exact resume timestamp (auto-resets past 98%), audio track, subtitle track, audio/subtitle delays, aspect mode, and playback speed per video — persisted on an application-scoped IO coroutine so teardown never drops state.
-- **Release Optimization & 16 KB Alignment:** R8 full shrinking/obfuscation enabled in release builds, `useLegacyPackaging = false` for uncompressed 16 KB-aligned `.so` packaging, and 32-bit `x86` excluded.
+### Phase 2 — True Zero-Video Background Play & Precision Gestures
+- **Zero-Video Background Play (`AetherPlaybackService`):** Compliant Foreground `MediaSessionService` (`foregroundServiceType="mediaPlayback"`): records active `vid`, sets `vid=no`, detaches `SurfaceView` on background / `ACTION_SCREEN_OFF`, acquires `PARTIAL_WAKE_LOCK` only while playing, auto-stops after configurable idle timeout (default 3 min), handles `AudioFocus` (duck / pause on calls) and `ACTION_AUDIO_BECOMING_NOISY` (headphone disconnect), exposes lock-screen/Bluetooth AVRCP controls, and re-syncs video to live audio on return.
+- **Precision Gesture Engine (24dp Edge Rejection):**
+  - Left vertical swipe: Hardware brightness down to an **ultra-dim OLED night veil** below minimum system brightness.
+  - Right vertical swipe: System volume + seamless **200% soft-clipped boost** (`alimiter`).
+  - Horizontal swipe: Precision scrubbing with live delta readout (`18:40 (+00:25)`).
+  - Double-tap Left/Right: Stackable customizable seek intervals (`5s / 10s / 15s / 30s`).
+  - Long-press: Hold for instant **2.0x speed** (configurable `1.5x–3.0x`) with floating badge.
+  - Pinch-to-Zoom: Fluid `50%–400%` video zoom with live readout.
+- **Display Refresh-Rate Matching** (`Surface.setFrameRate()` API 30+), **Smart Screen Lock** (Standard + Kids Lock), and **Picture-in-Picture (PiP)** with Play/Pause and ±10s `RemoteAction` controls.
 
-### Roadmap (Phases 2–4)
+### Phase 3 — Pro Audio, Dual Subtitles & Cinema Pipeline
+- **Per-Bluetooth-Device Auto Lip-Sync Profiles:** `AudioDeviceCallback` detects active output switches (A2DP / BLE / SCO / Wired / Speaker) and automatically applies your saved millisecond `audio-delay` profile.
+- **Pro Audio Suite:** **Night Mode (Dialogue Boost)** via `dynaudnorm`, **Single-Earbud Mono Downmix**, **10-Band Equalizer**, 200% soft-clipped volume boost, and live `+/- ms` lip-sync slider.
+- **Ultimate Subtitle Engine (`libass`):** **Dual Subtitles** (primary + secondary simultaneously), `.ass`/`.ssa`/`.srt`/`.vtt` styling & charset repair (`auto`, `UTF-8`, `cp1252`, `UTF-16`, `Shift-JIS`, `ISO-8859-1`, `cp1251`, `cp1256`), live `+/- 50ms` delay nudge, and external subtitle file picker.
+- **Cinema Visual Pipeline:** On-the-fly **Quality (`vo=gpu-next` + `libplacebo` HDR tone-mapping + Spline scaling + optional Debanding)** vs **Battery-Saver (`vo=gpu`)** toggle + real-time **Video Equalizer** (Brightness, Contrast, Saturation, Gamma, Hue).
+- **Smart Playback Tools:** **Smart TV Series/Season Auto-Grouping** (`S01E02`, `1x02`, `Episode 04`), **MKV Intro/Outro Chapter Skip** floating 5s chip, **Frame-by-Frame Stepping**, **Clean Screenshot Capture** (with/without subtitles saved to `Pictures/AetherPlayer`), **A-B Loop**, **Fine Speed (`0.25x–4.0x`)**, and **Sleep Timer** (minutes or End of Video).
 
-- [ ] **Phase 2:** True Zero-Video Background Play (`MediaSessionService` + `vid=no` decoder shutdown + surface detach/re-attach + lockscreen/Bluetooth controls + auto idle release)
-- [ ] **Phase 2:** Precision Gesture Engine (24dp edge rejection, ultra-dim OLED night brightness, 200% soft-clipped volume boost with `alimiter`, horizontal scrubbing, stackable double-tap seek, hold-for-2x speed, pinch-to-zoom)
-- [ ] **Phase 2:** Display Refresh-Rate Matching (`Surface.setFrameRate()` API 30+), Screen Lock / Kids Lock, and Picture-in-Picture (PiP)
-- [ ] **Phase 3:** Per-Bluetooth-Device Auto Lip-Sync Profiles (`AudioDeviceCallback`)
-- [ ] **Phase 3:** Pro Audio Suite — Night Mode (Dialogue Boost), Single-Earbud Mono Downmix, 10-Band EQ, and live audio/subtitle delay nudges
-- [ ] **Phase 3:** Dual Subtitles (bottom + top) with styling controls, charset repair, and external subtitle picker
-- [ ] **Phase 3:** Quality vs Battery-Saver Pipeline (`vo=gpu-next` `libplacebo` HDR10/HLG/Dolby Vision tone-mapping & debanding toggle)
-- [ ] **Phase 3:** Smart TV Series/Season Auto-Grouping, Intro/Outro Chapter Skip chip, Frame-by-Frame Stepping, Screenshot Capture, A-B Loop, Fine Speed Control, and Sleep Timer
-- [ ] **Phase 4:** Network Streaming (SMB/LAN, WebDAV, FTP, Direct URL with smart RAM read-ahead cache)
-- [ ] **Phase 4:** Biometric Private Vault (`.nomedia` isolation), Custom GLSL Shader Loader (e.g., Anime4K), and full Settings Hub
+### Phase 4 — Network Streaming, Biometric Vault, Shaders & Settings
+- **Network Streaming Tab:** Direct URL player (`http://`, `https://`, `rtsp://`, `ftp://`, `smb://`), saved servers with configurable RAM read-ahead cache (`32–256 MB`), live **SMB2/3 browsing & random-access `smb://` streaming** (`smbj`), and live **WebDAV PROPFIND** directory browsing.
+- **Biometric Private Vault:** `BiometricPrompt` lock screen (`BIOMETRIC_STRONG | BIOMETRIC_WEAK | DEVICE_CREDENTIAL`), app-private `.nomedia`-isolated storage (`allowBackup="false"`), SAF video import, direct playback, delete, and automatic lock on app exit.
+- **Custom GLSL Shader Loader:** Load persistent `.glsl` / `.hook` shaders (e.g., Anime4K / adaptive sharpening, off by default for battery life).
+- **Full Settings Hub:** Controls OLED accent colors, decoder mode (`HW+` / `HW Copy` / `SW`), rendering pipeline, audio backend (`AudioTrack` / `OpenSL ES`), Bluetooth lip-sync profiles, background-play policy, gestures, subtitle styling/charset, GLSL shaders, and network cache.
 
 ---
 
 ## Architecture & Tech Stack
 
-**Pattern:** Single-activity MVVM with Jetpack Compose Navigation, unidirectional `StateFlow`, and strictly off-main-thread I/O (`Dispatchers.IO` / `Dispatchers.Default`).
+**Pattern:** Single-activity (`FragmentActivity`) MVVM with Jetpack Compose Navigation, unidirectional `StateFlow`, and strictly off-main-thread I/O (`Dispatchers.IO` / `Dispatchers.Default`).
 
 | Layer | Technology | Version / Configuration |
 | :--- | :--- | :--- |
@@ -79,20 +69,17 @@ Secondary link: [Browse Latest Release & Build Notes](https://github.com/CodeSmi
 | Local Database | Room + SQLite FTS4 | `2.8.5` (`videos`, `videos_fts`, `video_playback_state`) |
 | Preferences | DataStore Preferences | `1.2.1` |
 | Thumbnails | Coil 3 (`coil-video`) | `3.7.0` (bounded 15% RAM / 64 MB disk cache) |
-| Background Media | AndroidX Media3 Session | `1.11.2` (staged for Phase 2 `MediaSessionService`) |
+| Background Media | AndroidX Media3 Session | `1.11.2` (`MediaSessionService` + `SimpleBasePlayer` bridge) |
+| Network / SMB | `com.hierynomus:smbj` + WebDAV | `0.15.0` (custom `smb://` `MpvStream`) + `PROPFIND` XML browser |
+| Security / Vault | AndroidX Biometric | `1.1.0` (`BiometricPrompt` + `.nomedia` isolation) |
 | Target SDKs | Android | `minSdk 26` (Android 8.0), `compileSdk 37.2`, `targetSdk 37` |
 | Native ABIs | Uncompressed, 16 KB aligned | `arm64-v8a`, `armeabi-v7a`, `x86_64` |
-
-### Key Battery & A/V Sync Principles
-- **Zero-copy rendering:** `SurfaceView` hands hardware decoder frames straight to SurfaceFlinger with no GPU texture-copy tax.
-- **Independent decode paths:** Video decoding stays on MediaCodec hardware even when surround audio decodes in FFmpeg software.
-- **Zero idle recomposition & drain:** Progress observation pauses completely when the HUD hides; `MediaStore` observers unregister on `ON_STOP`; zero ads, analytics, or background polling services.
 
 ---
 
 ## Build From Source
 
-**Requirements:** JDK 21, Android SDK **37.2** (`platforms;android-37.2`), and Build-Tools **37.0.0** (or a recent Android Studio release).
+**Requirements:** JDK 21, Android SDK **37.2** (`platforms;android-37.2`), and Build-Tools **37.0.0**.
 
 ```bash
 git clone https://github.com/CodeSmithBS-404/AetherPlayer.git
@@ -100,12 +87,7 @@ cd AetherPlayer
 ./gradlew assembleDebug
 ```
 
-The compiled debug APK is written to:
-```
-app/build/outputs/apk/debug/app-debug.apk
-```
-
-To build the R8-shrunk release APK (currently signed with the debug key for local testing):
+Build the R8-shrunk release APK (debug-key signed for local testing):
 ```bash
 ./gradlew assembleRelease
 ```

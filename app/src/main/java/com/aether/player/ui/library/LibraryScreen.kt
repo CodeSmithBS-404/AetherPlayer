@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +36,8 @@ import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -61,26 +64,40 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.video.videoFrameMillis
+import com.aether.player.core.model.FolderGroup
 import com.aether.player.core.model.LibrarySort
+import com.aether.player.core.model.SeriesGroup
 import com.aether.player.core.model.VideoItem
+import com.aether.player.ui.network.NetworkScreen
 import com.aether.player.ui.theme.OledBlack
 import com.aether.player.ui.theme.OledBorder
 import com.aether.player.ui.theme.OledSurface
 import com.aether.player.ui.theme.OledSurfaceContainer
+import com.aether.player.ui.theme.OledSurfaceHigh
+import com.aether.player.ui.vault.VaultScreen
 
 @Composable
 fun LibraryScreen(
     onPlayVideo: (VideoItem) -> Unit,
+    onPlayStream: (uri: String, title: String?) -> Unit,
+    onOpenSettings: () -> Unit,
     viewModel: LibraryViewModel = viewModel(),
 ) {
     val context = LocalContext.current
@@ -96,34 +113,24 @@ fun LibraryScreen(
                 Manifest.permission.READ_MEDIA_VIDEO,
                 Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
             )
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
-                Manifest.permission.READ_MEDIA_VIDEO,
-            )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(Manifest.permission.READ_MEDIA_VIDEO)
             else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
     }
 
     fun checkHasVideoPermission(): Boolean {
         val fullVideo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ==
-                PackageManager.PERMISSION_GRANTED
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
         } else {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                PackageManager.PERMISSION_GRANTED
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         }
         val partialVideo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            false
-        }
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+        } else false
         return fullVideo || partialVideo
     }
 
     var hasPermission by remember { mutableStateOf(checkHasVideoPermission()) }
-
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) {
@@ -132,32 +139,21 @@ fun LibraryScreen(
     }
 
     LaunchedEffect(hasPermission) {
-        if (hasPermission) {
-            viewModel.refreshLibrary()
-        }
+        if (hasPermission) viewModel.refreshLibrary()
     }
 
-    // Zero idle background drain: register MediaStore ContentObserver strictly while
-    // the app is in the foreground (ON_START -> ON_STOP).
+    // Foreground-only MediaStore observer (zero idle background drain)
     DisposableEffect(lifecycleOwner, hasPermission) {
         if (!hasPermission) return@DisposableEffect onDispose {}
-
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) {
-                viewModel.refreshLibrary()
-            }
+            override fun onChange(selfChange: Boolean) { viewModel.refreshLibrary() }
         }
         var registered = false
-
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     if (!registered) {
-                        context.contentResolver.registerContentObserver(
-                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                            true,
-                            observer,
-                        )
+                        context.contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer)
                         registered = true
                     }
                     hasPermission = checkHasVideoPermission()
@@ -174,14 +170,13 @@ fun LibraryScreen(
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
-            if (registered) {
-                context.contentResolver.unregisterContentObserver(observer)
-            }
+            if (registered) context.contentResolver.unregisterContentObserver(observer)
         }
     }
 
-    BackHandler(enabled = state.selectedFolderPath != null && bottomTab == BottomNavTab.LIBRARY) {
-        viewModel.closeFolder()
+    val inSubView = state.selectedFolderPath != null || state.selectedSeriesName != null
+    BackHandler(enabled = inSubView && bottomTab == BottomNavTab.LIBRARY) {
+        viewModel.closeSubView()
     }
 
     Scaffold(
@@ -192,38 +187,31 @@ fun LibraryScreen(
                 tonalElevation = 0.dp,
                 modifier = Modifier.border(0.5.dp, OledBorder),
             ) {
+                val itemColors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                )
                 NavigationBarItem(
                     selected = bottomTab == BottomNavTab.LIBRARY,
                     onClick = { bottomTab = BottomNavTab.LIBRARY },
-                    icon = { Icon(Icons.Rounded.VideoLibrary, contentDescription = "Library") },
+                    icon = { Icon(Icons.Rounded.VideoLibrary, "Library") },
                     label = { Text("Library") },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                    ),
+                    colors = itemColors,
                 )
                 NavigationBarItem(
                     selected = bottomTab == BottomNavTab.NETWORK,
                     onClick = { bottomTab = BottomNavTab.NETWORK },
-                    icon = { Icon(Icons.Rounded.Lan, contentDescription = "Network") },
+                    icon = { Icon(Icons.Rounded.Lan, "Network") },
                     label = { Text("Network") },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                    ),
+                    colors = itemColors,
                 )
                 NavigationBarItem(
                     selected = bottomTab == BottomNavTab.VAULT,
                     onClick = { bottomTab = BottomNavTab.VAULT },
-                    icon = { Icon(Icons.Rounded.Lock, contentDescription = "Vault") },
+                    icon = { Icon(Icons.Rounded.Lock, "Vault") },
                     label = { Text("Vault") },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                    ),
+                    colors = itemColors,
                 )
             }
         },
@@ -235,23 +223,11 @@ fun LibraryScreen(
                 .background(OledBlack),
         ) {
             when (bottomTab) {
-                BottomNavTab.NETWORK -> PhasePlaceholderPane(
-                    icon = Icons.Rounded.Lan,
-                    title = "Network Streams",
-                    description = "SMB/LAN, WebDAV, FTP, and direct URL streaming with smart RAM read-ahead cache arrive in Phase 4.",
-                )
-
-                BottomNavTab.VAULT -> PhasePlaceholderPane(
-                    icon = Icons.Rounded.Lock,
-                    title = "Private Vault",
-                    description = "Biometric-locked private folder with .nomedia isolation arrives in Phase 4.",
-                )
-
+                BottomNavTab.NETWORK -> NetworkScreen(onPlayStream = onPlayStream)
+                BottomNavTab.VAULT -> VaultScreen(onPlayVaultVideo = { uri, title -> onPlayStream(uri, title) })
                 BottomNavTab.LIBRARY -> {
                     if (!hasPermission) {
-                        PermissionRequestPane(
-                            onGrantClick = { permissionLauncher.launch(requiredPermissions) },
-                        )
+                        PermissionRequestPane(onGrantClick = { permissionLauncher.launch(requiredPermissions) })
                     } else {
                         LibraryContentPane(
                             state = state,
@@ -265,7 +241,9 @@ fun LibraryScreen(
                             onSortSelected = viewModel::setSort,
                             onRefresh = viewModel::refreshLibrary,
                             onOpenFolder = viewModel::openFolder,
-                            onCloseFolder = viewModel::closeFolder,
+                            onOpenSeries = viewModel::openSeries,
+                            onCloseSubView = viewModel::closeSubView,
+                            onOpenSettings = onOpenSettings,
                             onPlayVideo = onPlayVideo,
                         )
                     }
@@ -284,93 +262,57 @@ private fun LibraryContentPane(
     onTabSelected: (LibraryTab) -> Unit,
     onSortSelected: (LibrarySort) -> Unit,
     onRefresh: () -> Unit,
-    onOpenFolder: (com.aether.player.core.model.FolderGroup) -> Unit,
-    onCloseFolder: () -> Unit,
+    onOpenFolder: (FolderGroup) -> Unit,
+    onOpenSeries: (SeriesGroup) -> Unit,
+    onCloseSubView: () -> Unit,
+    onOpenSettings: () -> Unit,
     onPlayVideo: (VideoItem) -> Unit,
 ) {
+    val subViewTitle = state.selectedFolderName ?: state.selectedSeriesName
+
     Column(modifier = Modifier.fillMaxSize()) {
-        // Top Header Bar
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (state.selectedFolderPath != null) {
-                IconButton(onClick = onCloseFolder) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back to folders",
-                        tint = MaterialTheme.colorScheme.onBackground,
-                    )
+            if (subViewTitle != null) {
+                IconButton(onClick = onCloseSubView) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onBackground)
                 }
                 Spacer(Modifier.width(4.dp))
-                Text(
-                    text = state.selectedFolderName ?: "Folder",
-                    style = MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.weight(1f),
-                )
+                Text(subViewTitle, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             } else {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "Aether",
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.ExtraBold,
-                        ),
-                    )
-                    Text(
-                        text = "Player",
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
+                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Aether", style = MaterialTheme.typography.headlineSmall.copy(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.ExtraBold))
+                    Text("Player", style = MaterialTheme.typography.headlineSmall)
                 }
             }
             if (state.isRefreshing) {
-                CircularProgressIndicator(
-                    modifier = Modifier
-                        .size(20.dp)
-                        .padding(end = 2.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(8.dp))
             } else {
                 IconButton(onClick = onRefresh) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh library",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Icon(Icons.Rounded.Refresh, "Refresh", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             IconButton(onClick = onToggleSearch) {
-                Icon(
-                    imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
-                    contentDescription = "Search",
-                    tint = MaterialTheme.colorScheme.onBackground,
-                )
+                Icon(if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search, "Search", tint = MaterialTheme.colorScheme.onBackground)
+            }
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Rounded.Settings, "Settings", tint = MaterialTheme.colorScheme.onBackground)
             }
         }
 
-        // Instant SQLite FTS4 Search Bar
         if (searchExpanded) {
             OutlinedTextField(
                 value = state.searchQuery,
                 onValueChange = onSearchChange,
                 placeholder = { Text("Instant FTS search titles or folders…") },
                 singleLine = true,
-                leadingIcon = {
-                    Icon(Icons.Rounded.Search, contentDescription = null)
-                },
+                leadingIcon = { Icon(Icons.Rounded.Search, null) },
                 trailingIcon = {
                     if (state.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
-                        }
+                        IconButton(onClick = { onSearchChange("") }) { Icon(Icons.Rounded.Close, "Clear") }
                     }
                 },
                 shape = RoundedCornerShape(14.dp),
@@ -380,10 +322,7 @@ private fun LibraryContentPane(
                     focusedBorderColor = MaterialTheme.colorScheme.primary,
                     unfocusedBorderColor = OledBorder,
                 ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 10.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 10.dp),
             )
         }
 
@@ -392,44 +331,23 @@ private fun LibraryContentPane(
             contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Continue Watching Carousel (only on top-level when not searching)
-            if (state.selectedFolderPath == null &&
-                state.searchQuery.isBlank() &&
-                state.continueWatching.isNotEmpty()
-            ) {
+            if (subViewTitle == null && state.searchQuery.isBlank() && state.continueWatching.isNotEmpty()) {
                 item(key = "continue_header") {
-                    Text(
-                        text = "Continue Watching",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-                    )
+                    Text("Continue Watching", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                 }
                 item(key = "continue_carousel") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(
-                            items = state.continueWatching,
-                            key = { "cw_${it.mediaKey}" },
-                        ) { video ->
-                            ContinueWatchingCard(
-                                video = video,
-                                onClick = { onPlayVideo(video) },
-                            )
+                    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(state.continueWatching, key = { "cw_${it.mediaKey}" }) { video ->
+                            ContinueWatchingCard(video = video, onClick = { onPlayVideo(video) })
                         }
                     }
                     Spacer(Modifier.height(4.dp))
                 }
             }
 
-            // Tab + Sort Chips Row
-            if (state.selectedFolderPath == null) {
+            if (subViewTitle == null) {
                 item(key = "filter_chips") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(LibraryTab.entries) { tab ->
                             val selected = state.activeTab == tab && state.searchQuery.isBlank()
                             FilterChip(
@@ -441,86 +359,59 @@ private fun LibraryContentPane(
                                     selectedLabelColor = MaterialTheme.colorScheme.primary,
                                     containerColor = OledSurfaceContainer,
                                 ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = selected,
-                                    borderColor = OledBorder,
-                                    selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                                ),
+                                border = FilterChipDefaults.filterChipBorder(true, selected, OledBorder, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
                             )
                         }
-                        item {
-                            Spacer(Modifier.width(4.dp))
-                        }
+                        item { Spacer(Modifier.width(4.dp)) }
                         items(LibrarySort.entries) { sort ->
                             val selected = state.sort == sort
                             FilterChip(
                                 selected = selected,
                                 onClick = { onSortSelected(sort) },
                                 label = { Text(sort.label) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = Color(0x22FFFFFF),
-                                    selectedLabelColor = Color.White,
-                                    containerColor = OledSurfaceContainer,
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = selected,
-                                    borderColor = OledBorder,
-                                    selectedBorderColor = Color(0x44FFFFFF),
-                                ),
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0x22FFFFFF), selectedLabelColor = Color.White, containerColor = OledSurfaceContainer),
+                                border = FilterChipDefaults.filterChipBorder(true, selected, OledBorder, Color(0x44FFFFFF)),
                             )
                         }
                     }
                 }
             }
 
-            val showFolders = state.selectedFolderPath == null &&
-                state.activeTab == LibraryTab.FOLDERS &&
-                state.searchQuery.isBlank()
+            val showFolders = subViewTitle == null && state.activeTab == LibraryTab.FOLDERS && state.searchQuery.isBlank()
+            val showSeries = subViewTitle == null && state.activeTab == LibraryTab.SERIES && state.searchQuery.isBlank()
 
-            if (showFolders) {
-                if (state.folders.isEmpty()) {
-                    item(key = "empty_folders") {
-                        EmptyLibraryMessage(
-                            message = if (state.isRefreshing) "Scanning local videos…" else "No local videos found on this device.",
-                        )
-                    }
-                } else {
-                    items(
-                        items = state.folders,
-                        key = { "folder_${it.folderPath}" },
-                    ) { folder ->
-                        FolderListItem(
-                            folder = folder,
-                            onClick = { onOpenFolder(folder) },
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        )
+            when {
+                showFolders -> {
+                    if (state.folders.isEmpty()) {
+                        item { EmptyLibraryMessage(if (state.isRefreshing) "Scanning local videos…" else "No local videos found on this device.") }
+                    } else {
+                        items(state.folders, key = { "folder_${it.folderPath}" }) { folder ->
+                            FolderListItem(folder = folder, onClick = { onOpenFolder(folder) }, modifier = Modifier.padding(horizontal = 16.dp))
+                        }
                     }
                 }
-            } else {
-                if (state.videos.isEmpty()) {
-                    item(key = "empty_videos") {
-                        EmptyLibraryMessage(
-                            message = if (state.searchQuery.isNotBlank()) {
-                                "No videos match \"${state.searchQuery}\""
-                            } else if (state.isRefreshing) {
-                                "Scanning local videos…"
-                            } else {
-                                "No local videos found."
-                            },
-                        )
+                showSeries -> {
+                    if (state.series.isEmpty()) {
+                        item { EmptyLibraryMessage("No TV series detected yet. Files matching S01E02, 1x02, or Episode 04 auto-group here.") }
+                    } else {
+                        items(state.series, key = { "series_${it.seriesName}" }) { series ->
+                            SeriesListItem(series = series, onClick = { onOpenSeries(series) }, modifier = Modifier.padding(horizontal = 16.dp))
+                        }
                     }
-                } else {
-                    items(
-                        items = state.videos,
-                        key = { "vid_${it.mediaKey}" },
-                    ) { video ->
-                        VideoListItem(
-                            video = video,
-                            onClick = { onPlayVideo(video) },
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        )
+                }
+                else -> {
+                    if (state.videos.isEmpty()) {
+                        item {
+                            EmptyLibraryMessage(
+                                if (state.searchQuery.isNotBlank()) "No videos match \"${state.searchQuery}\""
+                                else if (state.isRefreshing) "Scanning local videos…"
+                                else "No local videos found.",
+                            )
+                        }
+                    } else {
+                        items(state.videos, key = { "vid_${it.mediaKey}" }) { video ->
+                            VideoListItem(video = video, onClick = { onPlayVideo(video) }, modifier = Modifier.padding(horizontal = 16.dp))
+                        }
                     }
                 }
             }
@@ -529,56 +420,50 @@ private fun LibraryContentPane(
 }
 
 @Composable
-private fun EmptyLibraryMessage(message: String) {
-    Box(
-        modifier = Modifier
+private fun SeriesListItem(
+    series: SeriesGroup,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    Row(
+        modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 64.dp, horizontal = 24.dp),
-        contentAlignment = Alignment.Center,
+            .clip(RoundedCornerShape(14.dp))
+            .background(OledSurfaceContainer)
+            .border(0.5.dp, OledBorder, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center,
-        )
+        Box(
+            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(OledSurfaceHigh),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (series.previewUri != null) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context).data(series.previewUri).videoFrameMillis(2000L).crossfade(true).build(),
+                    contentDescription = series.seriesName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(Modifier.fillMaxSize().background(Color(0x66000000)))
+            }
+            Icon(Icons.Rounded.Tv, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(series.seriesName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(3.dp))
+            val seasonLabel = if (series.seasons.size == 1) "1 season" else "${series.seasons.size} seasons"
+            Text("$seasonLabel · ${series.totalEpisodes} episodes", style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp))
+        }
     }
 }
 
 @Composable
-private fun PhasePlaceholderPane(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    description: String,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(OledSurfaceContainer)
-                .border(0.5.dp, OledBorder, RoundedCornerShape(18.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(30.dp),
-            )
-        }
-        Spacer(Modifier.height(16.dp))
-        Text(text = title, style = MaterialTheme.typography.titleLarge)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = description,
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center,
-        )
+private fun EmptyLibraryMessage(message: String) {
+    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp, horizontal = 24.dp), contentAlignment = Alignment.Center) {
+        Text(message, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
     }
 }

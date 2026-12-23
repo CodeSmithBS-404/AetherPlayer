@@ -6,7 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.aether.player.AetherApplication
 import com.aether.player.core.model.FolderGroup
 import com.aether.player.core.model.LibrarySort
+import com.aether.player.core.model.SeriesGroup
 import com.aether.player.core.model.VideoItem
+import com.aether.player.core.util.SeriesParser
 import com.aether.player.data.repository.VideoRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -21,8 +23,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class LibraryTab(val label: String) {
-    ALL_VIDEOS("All Videos"),
     FOLDERS("Folders"),
+    SERIES("Series"),
+    ALL_VIDEOS("All Videos"),
 }
 
 enum class BottomNavTab {
@@ -34,11 +37,13 @@ enum class BottomNavTab {
 data class LibraryUiState(
     val videos: List<VideoItem> = emptyList(),
     val folders: List<FolderGroup> = emptyList(),
+    val series: List<SeriesGroup> = emptyList(),
     val continueWatching: List<VideoItem> = emptyList(),
     val searchQuery: String = "",
     val activeTab: LibraryTab = LibraryTab.FOLDERS,
     val selectedFolderPath: String? = null,
     val selectedFolderName: String? = null,
+    val selectedSeriesName: String? = null,
     val sort: LibrarySort = LibrarySort.DATE_DESC,
     val isRefreshing: Boolean = false,
 )
@@ -53,6 +58,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val searchQuery = MutableStateFlow("")
     private val activeTab = MutableStateFlow(LibraryTab.FOLDERS)
     private val selectedFolderPath = MutableStateFlow<String?>(null)
+    private val selectedSeriesName = MutableStateFlow<String?>(null)
     private val isRefreshing = MutableStateFlow(false)
 
     private val filteredVideosFlow = searchQuery
@@ -67,6 +73,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         searchQuery,
         activeTab,
         selectedFolderPath,
+        selectedSeriesName,
         prefs.librarySort,
         isRefreshing,
     ) { values ->
@@ -77,15 +84,19 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         val query = values[2] as String
         val tab = values[3] as LibraryTab
         val folderPath = values[4] as String?
-        val sort = values[5] as LibrarySort
-        val refreshing = values[6] as Boolean
+        val seriesName = values[5] as String?
+        val sort = values[6] as LibrarySort
+        val refreshing = values[7] as Boolean
 
         val sortedVideos = sortVideos(rawVideos, sort)
         val folders = VideoRepository.groupIntoFolders(sortedVideos)
-        val visibleVideos = if (folderPath != null) {
-            sortedVideos.filter { it.folderPath == folderPath }
-        } else {
-            sortedVideos
+        val seriesList = SeriesParser.groupIntoSeries(sortedVideos)
+
+        val visibleVideos = when {
+            folderPath != null -> sortedVideos.filter { it.folderPath == folderPath }
+            seriesName != null -> seriesList.firstOrNull { it.seriesName == seriesName }
+                ?.seasons?.values?.flatten()?.map { it.video } ?: emptyList()
+            else -> sortedVideos
         }
         val folderName = folderPath?.let { path ->
             folders.firstOrNull { it.folderPath == path }?.folderName ?: path.substringAfterLast('/')
@@ -94,11 +105,13 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         LibraryUiState(
             videos = visibleVideos,
             folders = folders,
+            series = seriesList,
             continueWatching = continueList,
             searchQuery = query,
             activeTab = tab,
             selectedFolderPath = folderPath,
             selectedFolderName = folderName,
+            selectedSeriesName = seriesName,
             sort = sort,
             isRefreshing = refreshing,
         )
@@ -128,17 +141,23 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     fun onTabSelected(tab: LibraryTab) {
         activeTab.value = tab
-        if (tab == LibraryTab.ALL_VIDEOS) {
-            selectedFolderPath.value = null
-        }
+        selectedFolderPath.value = null
+        selectedSeriesName.value = null
     }
 
     fun openFolder(folder: FolderGroup) {
+        selectedSeriesName.value = null
         selectedFolderPath.value = folder.folderPath
     }
 
-    fun closeFolder() {
+    fun openSeries(series: SeriesGroup) {
         selectedFolderPath.value = null
+        selectedSeriesName.value = series.seriesName
+    }
+
+    fun closeSubView() {
+        selectedFolderPath.value = null
+        selectedSeriesName.value = null
     }
 
     fun setSort(sort: LibrarySort) {
