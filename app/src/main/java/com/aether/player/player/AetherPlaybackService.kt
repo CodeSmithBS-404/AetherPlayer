@@ -340,10 +340,19 @@ class AetherPlaybackService : MediaSessionService() {
         const val ACTION_STOP_SERVICE = "com.aether.player.action.STOP_SERVICE"
 
         fun startBackgroundPlay(context: Context) {
+            if (!PlayerSessionHolder.isAudioOnly.value &&
+                !PlayerSessionHolder.backgroundController.isManualBgPlayArmed
+            ) {
+                return
+            }
             val intent = Intent(context, AetherPlaybackService::class.java).apply {
                 action = ACTION_ENTER_BG
             }
-            ContextCompat.startForegroundService(context, intent)
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (_: Exception) {
+                // Gracefully avoid ForegroundServiceStartNotAllowedException on Android 12–15
+            }
         }
 
         fun stop(context: Context) {

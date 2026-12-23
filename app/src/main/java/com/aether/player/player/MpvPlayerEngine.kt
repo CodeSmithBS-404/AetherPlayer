@@ -54,6 +54,9 @@ import kotlin.math.ln
 class MpvPlayerEngine(context: Context) : AutoCloseable {
 
     private val appContext = context.applicationContext
+    private val lifecycleLock = Any()
+    private val isInitializedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val isDestroyedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
     private var mpv: MPVLib? = null
     private var surfaceAttached = false
     private var pendingSurface: Surface? = null
@@ -61,25 +64,41 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     private var pendingSurfaceHeight: Int = 0
     private var pendingLoadUri: String? = null
     private var pendingStartSec: Double = 0.0
-    private var initialized = false
     private var zeroVideoModeActive = false
     private var savedVideoTrackId: Int? = null
     private var currentQualityMode: VideoQualityMode = VideoQualityMode.BATTERY_SAVER
+    private var currentUpscalePreset: com.aether.player.core.model.UpscalePreset = com.aether.player.core.model.UpscalePreset.OFF
     private var currentBoostVolume: Int = 100
     private var currentAudioEq: AudioEqState = AudioEqState()
 
-    val isReady: Boolean get() = initialized && mpv != null
+    val isReady: Boolean get() = isInitializedFlag.get() && !isDestroyedFlag.get() && mpv != null
     val isInZeroVideoMode: Boolean get() = zeroVideoModeActive
 
-    fun initialize(settings: AppSettings = AppSettings()): Boolean {
-        if (initialized) return true
-        val instance = MPVLib.create(appContext) ?: return false
+    private inline fun <T> withLiveEngine(block: (MPVLib) -> T): T? {
+        if (!isInitializedFlag.get() || isDestroyedFlag.get()) return null
+        val instance = synchronized(lifecycleLock) {
+            if (!isInitializedFlag.get() || isDestroyedFlag.get()) null else mpv
+        } ?: return null
+        return runCatching { block(instance) }.getOrNull()
+    }
+
+    fun initialize(settings: AppSettings = AppSettings()): Boolean = synchronized(lifecycleLock) {
+        if (isInitializedFlag.get() && !isDestroyedFlag.get() && mpv != null) return@synchronized true
+        isDestroyedFlag.set(false)
+        val instance = runCatching { MPVLib.create(appContext) }.getOrNull() ?: return@synchronized false
 
         instance.setLogcatLevel(MPVLib.MpvLogLevel.MPV_LOG_LEVEL_WARN)
 
         // Video pipeline: zero-copy SurfaceView + hardware-first MediaCodec
-        currentQualityMode = settings.videoQualityMode
-        val voName = if (settings.videoQualityMode == VideoQualityMode.QUALITY) "gpu-next" else "gpu"
+        currentUpscalePreset = settings.upscalePreset
+        currentQualityMode = if (settings.upscalePreset != com.aether.player.core.model.UpscalePreset.OFF ||
+            settings.videoQualityMode == VideoQualityMode.QUALITY
+        ) {
+            VideoQualityMode.QUALITY
+        } else {
+            VideoQualityMode.BATTERY_SAVER
+        }
+        val voName = if (currentQualityMode == VideoQualityMode.QUALITY) "gpu-next" else "gpu"
         instance.setOptionString("vo", voName)
         instance.setOptionString("gpu-context", "android")
         instance.setOptionString("opengl-es", "yes")
@@ -91,15 +110,14 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         instance.setOptionString("ytdl", "no")
         instance.setOptionString("save-position-on-quit", "no")
 
-        // Quality pipeline defaults (applied cleanly when vo=gpu-next)
-        if (settings.videoQualityMode == VideoQualityMode.QUALITY) {
+        if (currentQualityMode == VideoQualityMode.QUALITY) {
             instance.setOptionString("tone-mapping", "bt.2446a")
             instance.setOptionString("hdr-compute-peak", "auto")
             instance.setOptionString("scale", "spline36")
             instance.setOptionString("dscale", "mitchell")
             instance.setOptionString("cscale", "spline36")
         }
-        if (settings.debandEnabled) {
+        if (settings.debandEnabled || settings.upscalePreset == com.aether.player.core.model.UpscalePreset.CINEMA_ULTRA) {
             instance.setOptionString("deband", "yes")
             instance.setOptionString("deband-iterations", "2")
             instance.setOptionString("deband-threshold", "48")
@@ -128,36 +146,83 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         instance.setOptionString("sub-border-color", "#CC000000")
         instance.setOptionString("sub-border-size", settings.subBorderSize.toString())
         instance.setOptionString("sub-pos", settings.subPos.toString())
+        instance.setOptionString("sub-margin-y", "28")
         if (settings.subCharset != "auto") {
             instance.setOptionString("sub-codepage", settings.subCharset)
         }
 
-        // Strict TLS verification for HTTPS streams
+        // Allow loopback Vault stream cleanly while keeping TLS strict on HTTPS
         instance.setOptionString("tls-verify", "yes")
 
         instance.init()
 
-        // Custom seekable local:// (ContentResolver) & smb:// (SMBJ) protocols
         registerContentResolverProtocol(instance)
         instance.registerStreamProtocol("smb") { uri ->
             NetworkMediaClient.openSmbStream(uri)
         }
 
-        // Apply custom GLSL shader if enabled
+        mpv = instance
+        isInitializedFlag.set(true)
+
+        // Apply initial upscale preset shaders or custom shader
         if (settings.customShaderEnabled && !settings.customShaderPath.isNullOrBlank()) {
             val file = File(settings.customShaderPath)
             if (file.isFile) {
                 runCatching { instance.command(arrayOf("change-list", "glsl-shaders", "set", file.absolutePath)) }
             }
+        } else if (settings.upscalePreset != com.aether.player.core.model.UpscalePreset.OFF) {
+            applyUpscalePresetSync(instance, settings.upscalePreset)
         }
-
-        mpv = instance
-        initialized = true
 
         pendingSurface?.takeIf { it.isValid }?.let { surface ->
-            attachSurface(surface, pendingSurfaceWidth, pendingSurfaceHeight)
+            attachSurfaceInternal(instance, surface, pendingSurfaceWidth, pendingSurfaceHeight)
         }
-        return true
+        true
+    }
+
+    private fun applyUpscalePresetSync(instance: MPVLib, preset: com.aether.player.core.model.UpscalePreset) {
+        currentUpscalePreset = preset
+        runCatching {
+            when (preset) {
+                com.aether.player.core.model.UpscalePreset.OFF -> {
+                    currentQualityMode = VideoQualityMode.BATTERY_SAVER
+                    if (surfaceAttached) instance.setPropertyString("vo", "gpu")
+                    instance.setPropertyString("scale", "bilinear")
+                    instance.setPropertyBoolean("deband", false)
+                    instance.command(arrayOf("change-list", "glsl-shaders", "clr", ""))
+                }
+                com.aether.player.core.model.UpscalePreset.CRISP_HD -> {
+                    currentQualityMode = VideoQualityMode.QUALITY
+                    if (surfaceAttached) instance.setPropertyString("vo", "gpu-next")
+                    instance.setPropertyString("scale", "spline36")
+                    instance.setPropertyString("dscale", "mitchell")
+                    instance.setPropertyString("cscale", "spline36")
+                    instance.setPropertyBoolean("deband", false)
+                    val casPath = com.aether.player.core.shader.ShaderAssets.pathFor(appContext, com.aether.player.core.shader.ShaderAssets.CAS)
+                    instance.command(arrayOf("change-list", "glsl-shaders", "set", casPath))
+                }
+                com.aether.player.core.model.UpscalePreset.CINEMA_ULTRA -> {
+                    currentQualityMode = VideoQualityMode.QUALITY
+                    if (surfaceAttached) instance.setPropertyString("vo", "gpu-next")
+                    instance.setPropertyString("scale", "ewa_lanczossharp")
+                    instance.setPropertyString("dscale", "mitchell")
+                    instance.setPropertyString("cscale", "ewa_lanczos")
+                    instance.setPropertyBoolean("deband", true)
+                    val fsrPath = com.aether.player.core.shader.ShaderAssets.pathFor(appContext, com.aether.player.core.shader.ShaderAssets.FSR)
+                    instance.command(arrayOf("change-list", "glsl-shaders", "set", fsrPath))
+                }
+                com.aether.player.core.model.UpscalePreset.ANIME_SUPER_RES -> {
+                    currentQualityMode = VideoQualityMode.QUALITY
+                    if (surfaceAttached) instance.setPropertyString("vo", "gpu-next")
+                    instance.setPropertyString("scale", "spline36")
+                    instance.setPropertyString("dscale", "mitchell")
+                    instance.setPropertyBoolean("deband", true)
+                    val restorePath = com.aether.player.core.shader.ShaderAssets.pathFor(appContext, com.aether.player.core.shader.ShaderAssets.ANIME_RESTORE)
+                    val upscalePath = com.aether.player.core.shader.ShaderAssets.pathFor(appContext, com.aether.player.core.shader.ShaderAssets.ANIME_UPSCALE)
+                    instance.command(arrayOf("change-list", "glsl-shaders", "set", "$restorePath:$upscalePath"))
+                }
+            }
+        }
     }
 
     private fun queryNativeSampleRate(): Int? {
@@ -213,73 +278,76 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         }
     }
 
-    fun attachSurface(surface: Surface, width: Int, height: Int) {
+    fun attachSurface(surface: Surface, width: Int, height: Int) = synchronized(lifecycleLock) {
         pendingSurface = surface
         pendingSurfaceWidth = width
         pendingSurfaceHeight = height
-        val instance = mpv ?: return
-        instance.attachSurface(surface)
-        if (width > 0 && height > 0) {
-            instance.setPropertyString("android-surface-size", "${width}x${height}")
-        }
-        val voName = if (currentQualityMode == VideoQualityMode.QUALITY) "gpu-next" else "gpu"
-        instance.setPropertyString("vo", voName)
-        surfaceAttached = true
+        val instance = if (isInitializedFlag.get() && !isDestroyedFlag.get()) mpv else null
+        if (instance == null) return@synchronized
+        attachSurfaceInternal(instance, surface, width, height)
+    }
 
-        // If returning from Zero-Video Background Play, restore video track & exact sync
-        if (zeroVideoModeActive) {
-            val restoreVid = savedVideoTrackId ?: 1
-            zeroVideoModeActive = false
-            savedVideoTrackId = null
-            runCatching { instance.setPropertyInt("vid", restoreVid) }
-            runCatching { instance.setPropertyString("video-sync", "audio") }
-            runCatching { instance.command(arrayOf("seek", "0", "relative+exact")) }
-        }
+    private fun attachSurfaceInternal(instance: MPVLib, surface: Surface, width: Int, height: Int) {
+        if (!surface.isValid || isDestroyedFlag.get()) return
+        runCatching {
+            instance.attachSurface(surface)
+            if (width > 0 && height > 0) {
+                instance.setPropertyString("android-surface-size", "${width}x${height}")
+            }
+            val voName = if (currentQualityMode == VideoQualityMode.QUALITY) "gpu-next" else "gpu"
+            instance.setPropertyString("vo", voName)
+            surfaceAttached = true
 
-        pendingLoadUri?.let { uri ->
-            val start = pendingStartSec
-            pendingLoadUri = null
-            pendingStartSec = 0.0
-            loadImmediate(uri, start)
+            if (zeroVideoModeActive) {
+                val restoreVid = savedVideoTrackId ?: 1
+                zeroVideoModeActive = false
+                savedVideoTrackId = null
+                runCatching { instance.setPropertyInt("vid", restoreVid) }
+                runCatching { instance.setPropertyString("video-sync", "audio") }
+                runCatching { instance.command(arrayOf("seek", "0", "relative+exact")) }
+            }
+
+            pendingLoadUri?.let { uri ->
+                val start = pendingStartSec
+                pendingLoadUri = null
+                pendingStartSec = 0.0
+                loadImmediate(uri, start)
+            }
         }
     }
 
-    fun updateSurfaceSize(width: Int, height: Int) {
+    fun updateSurfaceSize(width: Int, height: Int) = synchronized(lifecycleLock) {
         pendingSurfaceWidth = width
         pendingSurfaceHeight = height
-        val instance = mpv ?: return
-        if (surfaceAttached && width > 0 && height > 0) {
-            instance.setPropertyString("android-surface-size", "${width}x${height}")
+        if (!isInitializedFlag.get() || isDestroyedFlag.get() || !surfaceAttached) return@synchronized
+        val instance = mpv ?: return@synchronized
+        if (width > 0 && height > 0) {
+            runCatching { instance.setPropertyString("android-surface-size", "${width}x${height}") }
         }
     }
 
-    fun detachSurface() {
+    fun detachSurface() = synchronized(lifecycleLock) {
         pendingSurface = null
-        val instance = mpv ?: return
-        if (!surfaceAttached) return
+        if (!isInitializedFlag.get() || isDestroyedFlag.get() || !surfaceAttached) return@synchronized
+        val instance = mpv ?: return@synchronized
         surfaceAttached = false
         runCatching { instance.setPropertyString("vo", "null") }
         runCatching { instance.detachSurface() }
     }
 
-    /**
-     * Critical battery-saving trick for True Zero-Video Background Play:
-     * records the active video track ID, sets `vid=no`, and detaches the SurfaceView/GPU context
-     * so hardware/software video decoding and GPU compositing stop completely while audio plays.
-     */
-    fun enterZeroVideoMode() {
-        val instance = mpv ?: return
-        if (zeroVideoModeActive) return
+    fun enterZeroVideoMode() = synchronized(lifecycleLock) {
+        if (!isInitializedFlag.get() || isDestroyedFlag.get()) return@synchronized
+        val instance = mpv ?: return@synchronized
+        if (zeroVideoModeActive) return@synchronized
         savedVideoTrackId = runCatching { instance.getPropertyInt("vid") }.getOrNull()?.takeIf { it > 0 } ?: 1
         zeroVideoModeActive = true
         runCatching { instance.setPropertyString("vid", "no") }
-        detachSurface()
+        surfaceAttached = false
+        pendingSurface = null
+        runCatching { instance.setPropertyString("vo", "null") }
+        runCatching { instance.detachSurface() }
     }
 
-    /**
-     * Matches display refresh rate to the video's native frame rate (API 30+)
-     * to avoid running 120Hz panels unnecessarily for 24/25/30fps cinema content.
-     */
     fun applyDisplayFrameRate(surface: Surface, fps: Double, enabled: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !surface.isValid) return
         val targetFps = if (enabled && fps in 15.0..144.0) fps.toFloat() else 0f
@@ -298,20 +366,24 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
 
     fun loadFile(sourceUriOrPath: String, filePathHint: String? = null, startSec: Double = 0.0) {
         val resolved = resolvePlayableUri(sourceUriOrPath, filePathHint)
-        if (!surfaceAttached || mpv == null) {
-            pendingLoadUri = resolved
-            pendingStartSec = startSec
-            return
+        synchronized(lifecycleLock) {
+            if (!surfaceAttached || mpv == null || !isInitializedFlag.get() || isDestroyedFlag.get()) {
+                pendingLoadUri = resolved
+                pendingStartSec = startSec
+                return@synchronized
+            }
+            loadImmediate(resolved, startSec)
         }
-        loadImmediate(resolved, startSec)
     }
 
     private fun loadImmediate(targetUri: String, startSec: Double) {
         val instance = mpv ?: return
-        if (startSec > 1.5) {
-            instance.command(arrayOf("loadfile", targetUri, "replace", "0", "start=$startSec"))
-        } else {
-            instance.command(arrayOf("loadfile", targetUri, "replace"))
+        runCatching {
+            if (startSec > 1.5) {
+                instance.command(arrayOf("loadfile", targetUri, "replace", "0", "start=$startSec"))
+            } else {
+                instance.command(arrayOf("loadfile", targetUri, "replace"))
+            }
         }
     }
 
@@ -323,7 +395,14 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
             }
         }
         return when {
-            uriString.startsWith("content://") -> "local://$uriString"
+            uriString.startsWith("content://") -> {
+                // Prefer zero-copy POSIX fdclose:// via ParcelFileDescriptor.detachFd();
+                // fall back gracefully to our seekable ContentResolver local:// protocol.
+                val fd = runCatching {
+                    appContext.contentResolver.openFileDescriptor(Uri.parse(uriString), "r")?.detachFd()
+                }.getOrNull()
+                if (fd != null && fd >= 0) "fdclose://$fd" else "local://$uriString"
+            }
             uriString.startsWith("file://") -> uriString.removePrefix("file://")
             else -> uriString
         }
@@ -594,36 +673,33 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
 
     // --- Synchronous Snapshot Reads ---
 
-    fun getPositionSeconds(): Double = runCatching { mpv?.getPropertyDouble("time-pos") }.getOrNull() ?: 0.0
-    fun getDurationSeconds(): Double = runCatching { mpv?.getPropertyDouble("duration") }.getOrNull() ?: 0.0
-    fun getPaused(): Boolean = runCatching { mpv?.getPropertyBoolean("pause") }.getOrNull() ?: true
-    fun getSelectedAudioTrackId(): Int? = runCatching { mpv?.getPropertyInt("aid") }.getOrNull()?.takeIf { it > 0 }
-    fun getSelectedSubTrackId(): Int? = runCatching { mpv?.getPropertyInt("sid") }.getOrNull()?.takeIf { it > 0 }
+    fun getPositionSeconds(): Double = withLiveEngine { it.getPropertyDouble("time-pos") } ?: 0.0
+    fun getDurationSeconds(): Double = withLiveEngine { it.getPropertyDouble("duration") } ?: 0.0
+    fun getPaused(): Boolean = withLiveEngine { it.getPropertyBoolean("pause") } ?: true
+    fun getSelectedAudioTrackId(): Int? = withLiveEngine { it.getPropertyInt("aid") }?.takeIf { it > 0 }
+    fun getSelectedSubTrackId(): Int? = withLiveEngine { it.getPropertyInt("sid") }?.takeIf { it > 0 }
     fun getSelectedSecondarySubTrackId(): Int? =
-        runCatching { mpv?.getPropertyInt("secondary-sid") }.getOrNull()?.takeIf { it > 0 }
+        withLiveEngine { it.getPropertyInt("secondary-sid") }?.takeIf { it > 0 }
     fun getAudioDelayMs(): Long =
-        ((runCatching { mpv?.getPropertyDouble("audio-delay") }.getOrNull() ?: 0.0) * 1000.0).toLong()
+        ((withLiveEngine { it.getPropertyDouble("audio-delay") } ?: 0.0) * 1000.0).toLong()
     fun getSubDelayMs(): Long =
-        ((runCatching { mpv?.getPropertyDouble("sub-delay") }.getOrNull() ?: 0.0) * 1000.0).toLong()
-    fun getSpeed(): Double = runCatching { mpv?.getPropertyDouble("speed") }.getOrNull() ?: 1.0
+        ((withLiveEngine { it.getPropertyDouble("sub-delay") } ?: 0.0) * 1000.0).toLong()
+    fun getSpeed(): Double = withLiveEngine { it.getPropertyDouble("speed") } ?: 1.0
 
     fun setVolumeDuckScale(factor: Float) {
         val target = (currentBoostVolume * factor).toInt().coerceIn(0, 200)
-        mpv?.let { runCatching { it.setPropertyInt("volume", target) } }
+        withLiveEngine { it.setPropertyInt("volume", target) }
     }
 
     /**
      * Instant (<1 ms) Stage 1 metadata read from `mpv` for AdaptiveOrientationEngine.
      */
-    fun getVideoParamsSnapshot(): VideoGeometryParams? {
-        val instance = mpv ?: return null
-        return runCatching {
-            val w = instance.getPropertyInt("video-params/w") ?: 0
-            val h = instance.getPropertyInt("video-params/h") ?: 0
-            val aspect = (instance.getPropertyDouble("video-params/aspect") ?: 0.0).toFloat()
-            val rotate = instance.getPropertyInt("video-params/rotate") ?: 0
-            if (w <= 0 || h <= 0) null else VideoGeometryParams(w, h, aspect, rotate)
-        }.getOrNull()
+    fun getVideoParamsSnapshot(): VideoGeometryParams? = withLiveEngine { instance ->
+        val w = instance.getPropertyInt("video-params/w") ?: 0
+        val h = instance.getPropertyInt("video-params/h") ?: 0
+        val aspect = (instance.getPropertyDouble("video-params/aspect") ?: 0.0).toFloat()
+        val rotate = instance.getPropertyInt("video-params/rotate") ?: 0
+        if (w <= 0 || h <= 0) null else VideoGeometryParams(w, h, aspect, rotate)
     }
 
     /**
@@ -632,39 +708,104 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
      * so ongoing playback incurs zero filter overhead.
      */
     fun enableCropDetectProbe() {
-        val instance = mpv ?: return
-        runCatching {
+        withLiveEngine { instance ->
             instance.command(arrayOf("vf", "add", "@aethercrop:lavfi=[cropdetect=limit=24:round=2:reset=1]"))
         }
     }
 
     fun disableCropDetectProbe() {
-        val instance = mpv ?: return
-        runCatching {
+        withLiveEngine { instance ->
             instance.command(arrayOf("vf", "remove", "@aethercrop"))
         }
     }
 
-    fun readCropDetectSize(): Pair<Int, Int>? {
-        val instance = mpv ?: return null
+    fun readCropDetectSize(): Pair<Int, Int>? = withLiveEngine { instance ->
+        val meta = instance.getPropertyNode("vf-metadata/aethercrop")
+        val w = meta["lavfi.cropdetect.w"]?.string?.toIntOrNull()
+            ?: meta["lavfi.cropdetect.w"]?.long?.toInt()
+        val h = meta["lavfi.cropdetect.h"]?.string?.toIntOrNull()
+            ?: meta["lavfi.cropdetect.h"]?.long?.toInt()
+        if (w != null && h != null && w > 0 && h > 0) w to h else null
+    }
+
+    fun applyUpscalePreset(preset: com.aether.player.core.model.UpscalePreset) {
+        synchronized(lifecycleLock) {
+            val instance = if (isInitializedFlag.get() && !isDestroyedFlag.get()) mpv else null
+            if (instance == null) return
+            applyUpscalePresetSync(instance, preset)
+        }
+    }
+
+    /**
+     * Dynamically adjusts `sub-margin-y` so subtitles never collide with the bottom HUD seekbar.
+     */
+    fun setSubMarginY(marginPx: Int) {
+        withLiveEngine { instance ->
+            instance.setPropertyInt("sub-margin-y", marginPx.coerceIn(16, 260))
+        }
+    }
+
+    /**
+     * Reads rich codec/container/HDR properties for the Video Properties & Codec Inspector modal.
+     */
+    fun getVideoInfoSnapshot(rawFilename: String, filePath: String, formattedSize: String): com.aether.player.core.model.VideoInfoSnapshot {
+        val instance = synchronized(lifecycleLock) {
+            if (isInitializedFlag.get() && !isDestroyedFlag.get()) mpv else null
+        } ?: return com.aether.player.core.model.VideoInfoSnapshot(rawFilename = rawFilename, filePath = filePath, fileSize = formattedSize)
+
         return runCatching {
-            val meta = instance.getPropertyNode("vf-metadata/aethercrop")
-            val w = meta["lavfi.cropdetect.w"]?.string?.toIntOrNull()
-                ?: meta["lavfi.cropdetect.w"]?.long?.toInt()
-            val h = meta["lavfi.cropdetect.h"]?.string?.toIntOrNull()
-                ?: meta["lavfi.cropdetect.h"]?.long?.toInt()
-            if (w != null && h != null && w > 0 && h > 0) w to h else null
-        }.getOrNull()
+            val w = instance.getPropertyInt("video-params/w") ?: 0
+            val h = instance.getPropertyInt("video-params/h") ?: 0
+            val fpsVal = instance.getPropertyDouble("container-fps") ?: 0.0
+            val vBitrate = instance.getPropertyDouble("video-bitrate") ?: 0.0
+            val aBitrate = instance.getPropertyDouble("audio-bitrate") ?: 0.0
+            val primaries = instance.getPropertyString("video-params/primaries").orEmpty()
+            val gamma = instance.getPropertyString("video-params/gamma").orEmpty()
+            val hdr = when {
+                gamma.contains("pq", ignoreCase = true) -> "HDR10 / PQ"
+                gamma.contains("hlg", ignoreCase = true) -> "HLG"
+                primaries.contains("bt.2020", ignoreCase = true) -> "BT.2020 WCG"
+                else -> "SDR"
+            }
+            val ch = instance.getPropertyInt("audio-params/channel-count") ?: 0
+            val sr = instance.getPropertyInt("audio-params/samplerate") ?: 0
+
+            com.aether.player.core.model.VideoInfoSnapshot(
+                rawFilename = rawFilename.ifBlank { instance.getPropertyString("filename").orEmpty() },
+                filePath = filePath.ifBlank { instance.getPropertyString("path").orEmpty() },
+                container = instance.getPropertyString("file-format").orEmpty().uppercase(),
+                videoCodec = instance.getPropertyString("video-codec").orEmpty(),
+                videoProfile = instance.getPropertyString("video-params/pixelformat").orEmpty().uppercase(),
+                resolution = if (w > 0 && h > 0) "${w} × ${h}" else "—",
+                fps = if (fpsVal > 0.0) String.format(java.util.Locale.US, "%.2f fps", fpsVal) else "—",
+                videoBitrate = if (vBitrate > 0.0) String.format(java.util.Locale.US, "%.1f Mbps", vBitrate / 1_000_000.0) else "—",
+                colorPrimaries = primaries.uppercase().ifBlank { "—" },
+                hdrFormat = hdr,
+                hwdec = instance.getPropertyString("hwdec-current").orEmpty().ifBlank { "Software" },
+                audioCodec = instance.getPropertyString("audio-codec-name").orEmpty().uppercase().ifBlank { "—" },
+                audioChannels = if (ch > 0) "${ch} ch" else "—",
+                audioSampleRate = if (sr > 0) "${sr / 1000} kHz" else "—",
+                audioBitrate = if (aBitrate > 0.0) String.format(java.util.Locale.US, "%.0f kbps", aBitrate / 1000.0) else "—",
+                fileSize = formattedSize,
+            )
+        }.getOrDefault(com.aether.player.core.model.VideoInfoSnapshot(rawFilename = rawFilename, filePath = filePath, fileSize = formattedSize))
     }
 
     override fun close() {
-        val instance = mpv ?: return
-        mpv = null
-        initialized = false
-        surfaceAttached = false
-        zeroVideoModeActive = false
-        savedVideoTrackId = null
-        runCatching { instance.destroy() }
+        val instance: MPVLib? = synchronized(lifecycleLock) {
+            if (isDestroyedFlag.getAndSet(true)) return@synchronized null
+            isInitializedFlag.set(false)
+            surfaceAttached = false
+            pendingSurface = null
+            zeroVideoModeActive = false
+            savedVideoTrackId = null
+            val current = mpv
+            mpv = null
+            current
+        }
+        if (instance != null) {
+            runCatching { instance.destroy() }
+        }
     }
 
     companion object {

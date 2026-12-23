@@ -11,6 +11,9 @@ import coil3.memory.MemoryCache
 import coil3.request.bitmapConfig
 import coil3.request.crossfade
 import coil3.video.VideoFrameDecoder
+import com.aether.player.core.crash.CrashLogger
+import com.aether.player.core.model.AppSettings
+import com.aether.player.core.shader.ShaderAssets
 import com.aether.player.data.local.AetherDatabase
 import com.aether.player.data.media.MediaStoreScanner
 import com.aether.player.data.prefs.UserPreferences
@@ -19,6 +22,7 @@ import com.aether.player.data.vault.VaultRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class AetherApplication : Application(), SingletonImageLoader.Factory {
 
@@ -36,24 +40,34 @@ class AetherApplication : Application(), SingletonImageLoader.Factory {
     lateinit var vaultRepository: VaultRepository
         private set
 
+    /**
+     * In-memory snapshot updated by DataStore flow so `PlayerActivity.onCreate()`
+     * can read `defaultOrientation` / `upscalePreset` in 0 ms before Frame 1.
+     */
+    @Volatile
+    var latestSettings: AppSettings = AppSettings()
+        private set
+
     override fun onCreate() {
         super.onCreate()
+        CrashLogger.install(this)
+
         database = AetherDatabase.create(this)
         videoRepository = VideoRepository(
             videoDao = database.videoDao(),
             mediaStoreScanner = MediaStoreScanner(contentResolver),
         )
         userPreferences = UserPreferences(this)
-        vaultRepository = VaultRepository(this)
+        vaultRepository = VaultRepository(this, database.vaultDao())
+
+        appScope.launch {
+            ShaderAssets.ensureExtracted(this@AetherApplication)
+        }
+        appScope.launch {
+            userPreferences.settings.collect { latestSettings = it }
+        }
     }
 
-    /**
-     * Ultra-light Coil 3 thumbnail pipeline tuned for 120Hz scrolling:
-     * - 20% RAM bounded memory cache
-     * - 150 MB disk cache
-     * - `RGB_565` bitmap config (50% RAM & bandwidth vs ARGB_8888)
-     * - `crossfade(false)` to prevent frame drops during rapid flings
-     */
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         return ImageLoader.Builder(context)
             .components { add(VideoFrameDecoder.Factory()) }

@@ -6,6 +6,10 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+val appVersionCode = ciRunNumber + 100
+val appVersionName = "2.0.$ciRunNumber"
+
 android {
     namespace = "com.aether.player"
     compileSdk {
@@ -15,22 +19,47 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.aether.player"
+        // Single canonical applicationId across ALL builds so APKs always update in place
+        applicationId = "com.codesmith.aetherplayer"
         minSdk = 26
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         ndk {
-            // Omit 32-bit x86 bloat; keep arm64-v8a, armeabi-v7a, x86_64
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            val envKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
+            val envStorePass = System.getenv("SIGNING_STORE_PASSWORD")
+            val envKeyAlias = System.getenv("SIGNING_KEY_ALIAS")
+            val envKeyPass = System.getenv("SIGNING_KEY_PASSWORD")
+
+            if (!envKeystorePath.isNullOrBlank() && file(envKeystorePath).exists() &&
+                !envStorePass.isNullOrBlank() && !envKeyAlias.isNullOrBlank() && !envKeyPass.isNullOrBlank()
+            ) {
+                storeFile = file(envKeystorePath)
+                storePassword = envStorePass
+                keyAlias = envKeyAlias
+                keyPassword = envKeyPass
+            } else {
+                // Deterministic persistent open-source sideload fallback keystore
+                storeFile = file("aether-sideload.jks")
+                storePassword = "aetherplayer"
+                keyAlias = "aether"
+                keyPassword = "aetherplayer"
+            }
         }
     }
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".debug"
+            // NO applicationIdSuffix: keeps a single canonical app install on device
             isDebuggable = true
+            signingConfig = signingConfigs.getByName("release")
         }
         release {
             isMinifyEnabled = true
@@ -39,7 +68,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
@@ -55,7 +84,6 @@ android {
 
     packaging {
         jniLibs {
-            // Required for Android 15/16 16 KB ELF page-size alignment (uncompressed .so)
             useLegacyPackaging = false
         }
         resources {
@@ -80,7 +108,6 @@ kotlin {
         freeCompilerArgs.addAll(
             "-opt-in=androidx.compose.material3.ExperimentalMaterial3Api",
             "-opt-in=kotlinx.coroutines.FlowPreview",
-            "-opt-in=androidx.media3.common.util.UnstableApi",
         )
     }
 }

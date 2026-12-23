@@ -79,3 +79,30 @@ data class VideoPlaybackStateEntity(
     @ColumnInfo(name = "speed")
     val speed: Double = 1.0,
 )
+
+/**
+ * Encrypted Private Vault catalog table. Human-readable title, original filename,
+ * and mime type are AES-256-GCM encrypted via hardware-backed AndroidKeyStore.
+ */
+@Entity(tableName = "vault_items")
+data class VaultItemEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "id")
+    val id: String,
+    @ColumnInfo(name = "encrypted_meta")
+    val encryptedMeta: String,
+    @ColumnInfo(name = "vlt_path")
+    val vltPath: String,
+    @ColumnInfo(name = "thumb_path")
+    val thumbPath: String,
+    @ColumnInfo(name = "size_bytes")
+    val sizeBytes: Long,
+    @ColumnInfo(name = "duration_ms")
+    val durationMs: Long,
+    @ColumnInfo(name = "width")
+    val width: Int,
+    @ColumnInfo(name = "height")
+    val height: Int,
+    @ColumnInfo(name = "date_hidden_ms")
+    val dateHiddenMs: Long,
+)

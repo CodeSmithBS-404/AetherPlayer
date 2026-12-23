@@ -52,6 +52,24 @@ enum class VideoQualityMode(val label: String) {
     BATTERY_SAVER("Battery-Saver (gpu)"),
 }
 
+enum class UpscalePreset(
+    val label: String,
+    val subtitle: String,
+    val batteryTag: String,
+) {
+    OFF("Off (Battery Saver)", "Standard hardware scaling", "Low"),
+    CRISP_HD("Crisp HD", "gpu-next · Spline36 + CAS sharpening", "Low"),
+    CINEMA_ULTRA("Cinema Ultra (FSR)", "gpu-next · EWA Lanczos + FSR + deband", "Medium"),
+    ANIME_SUPER_RES("Anime Super-Res", "gpu-next · Anime4K Restore + x2 Upscale", "High"),
+}
+
+enum class DefaultOrientation(val label: String) {
+    AUTO_BY_RATIO("Auto by Video Ratio"),
+    SENSOR("Sensor"),
+    FORCE_LANDSCAPE("Force Landscape"),
+    FORCE_PORTRAIT("Force Portrait"),
+}
+
 enum class AudioOutputMode(val label: String, val mpvValue: String) {
     AUDIOTRACK("AudioTrack", "audiotrack"),
     OPENSLES("OpenSL ES", "opensles"),
@@ -101,10 +119,26 @@ data class AdaptiveOrientationWeights(
     val bucketBiasJson: String = "{}",
 )
 
-/**
- * Strictly `@Immutable` row model with precomputed display strings so
- * Compose 120Hz LazyColumn/LazyRow skips all formatting and regex work during scroll.
- */
+@Immutable
+data class VideoInfoSnapshot(
+    val rawFilename: String = "",
+    val filePath: String = "",
+    val container: String = "",
+    val videoCodec: String = "",
+    val videoProfile: String = "",
+    val resolution: String = "",
+    val fps: String = "",
+    val videoBitrate: String = "",
+    val colorPrimaries: String = "",
+    val hdrFormat: String = "",
+    val hwdec: String = "",
+    val audioCodec: String = "",
+    val audioChannels: String = "",
+    val audioSampleRate: String = "",
+    val audioBitrate: String = "",
+    val fileSize: String = "",
+)
+
 @Immutable
 data class VideoItem(
     val mediaKey: String,
@@ -125,7 +159,7 @@ data class VideoItem(
     val lastPlayedMs: Long = 0L,
     val isAudioOnly: Boolean = false,
     val artist: String = "",
-    // Precomputed off-main-thread display/sort cache
+    val cleanTitle: String = title,
     val titleLower: String = title.lowercase(),
     val extension: String = displayName.substringAfterLast('.', "").uppercase(),
     val formattedDuration: String = "",
@@ -167,7 +201,7 @@ data class SeriesGroup(
 @Immutable
 data class TrackInfo(
     val id: Int,
-    val type: String, // "video", "audio", "sub"
+    val type: String,
     val title: String,
     val lang: String,
     val codec: String,
@@ -271,10 +305,16 @@ data class NetworkEntry(
 
 @Immutable
 data class VaultItem(
+    val id: String,
     val fileName: String,
     val filePath: String,
+    val thumbPath: String = "",
     val sizeBytes: Long,
-    val modifiedMs: Long,
+    val durationMs: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0,
+    val mimeType: String = "video/mp4",
+    val modifiedMs: Long = 0L,
 ) {
     val displayTitle: String get() = fileName.substringBeforeLast('.')
 }
@@ -290,12 +330,15 @@ data class AppSettings(
     val volumeBoostEnabled: Boolean = true,
     val autoMatchFrameRate: Boolean = true,
     val autoAdaptiveOrientation: Boolean = true,
+    val defaultOrientation: DefaultOrientation = DefaultOrientation.AUTO_BY_RATIO,
     val videoQualityMode: VideoQualityMode = VideoQualityMode.BATTERY_SAVER,
+    val upscalePreset: UpscalePreset = UpscalePreset.OFF,
     val debandEnabled: Boolean = false,
     val hwdecMode: HwDecMode = HwDecMode.HW_PLUS,
     val audioOutputMode: AudioOutputMode = AudioOutputMode.AUDIOTRACK,
     val oledAccent: OledAccent = OledAccent.CYAN,
     val autoSkipIntroHint: Boolean = true,
+    val autoPlayNext: Boolean = true,
     val networkCacheMb: Int = 64,
     val customShaderPath: String? = null,
     val customShaderName: String? = null,

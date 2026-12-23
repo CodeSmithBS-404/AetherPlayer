@@ -1,22 +1,28 @@
-# --- libmpv JNI callbacks (called directly from Rust/C native code) ---
--keep class dev.jdtech.mpv.MPVLib { *; }
+# --- libmpv & midasvo JNI callbacks ---
+-keep class dev.jdtech.mpv.** { *; }
+-keep class io.github.midasvo.** { *; }
 -keep interface dev.jdtech.mpv.MPVLib$EventObserver { *; }
 -keep interface dev.jdtech.mpv.MPVLib$LogObserver { *; }
--keep class dev.jdtech.mpv.MpvNode { *; }
--keep class dev.jdtech.mpv.MpvNode$* { *; }
 -keep interface dev.jdtech.mpv.MpvStream { *; }
 -keep interface dev.jdtech.mpv.MpvStreamProvider { *; }
--keep class dev.jdtech.mpv.MpvException { *; }
 
-# --- Room ---
+# --- Room DB entities & DAOs ---
 -keep class * extends androidx.room.RoomDatabase { *; }
+-keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Dao interface * { *; }
+-keep class com.aether.player.data.local.** { *; }
 -dontwarn androidx.room.paging.**
 
-# --- Coroutines ---
--dontwarn java.lang.instrument.**
--dontwarn sun.misc.**
+# --- DataStore ---
+-keep class androidx.datastore.** { *; }
+-dontwarn androidx.datastore.**
 
-# --- SMBJ & BouncyCastle (reflection-based crypto/auth providers) ---
+# --- Media3 & Biometric ---
+-keep class androidx.media3.** { *; }
+-keep class androidx.biometric.** { *; }
+-dontwarn androidx.media3.**
+
+# --- SMBJ & BouncyCastle ---
 -keep class com.hierynomus.** { *; }
 -dontwarn com.hierynomus.**
 -dontwarn org.bouncycastle.**
@@ -25,9 +31,7 @@
 -dontwarn javax.security.**
 -dontwarn java.beans.**
 
-# --- Biometric & Media3 ---
--keep class androidx.biometric.** { *; }
--dontwarn androidx.media3.**
-
-# --- Coil 3 ---
+# --- Coroutines & Coil ---
+-dontwarn java.lang.instrument.**
+-dontwarn sun.misc.**
 -keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod

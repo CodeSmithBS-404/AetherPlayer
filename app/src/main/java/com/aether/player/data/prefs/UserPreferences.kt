@@ -43,12 +43,15 @@ class UserPreferences(private val context: Context) {
             volumeBoostEnabled = prefs[KEY_VOLUME_BOOST] ?: true,
             autoMatchFrameRate = prefs[KEY_MATCH_FPS] ?: true,
             autoAdaptiveOrientation = prefs[KEY_ADAPTIVE_ORIENT] ?: true,
+            defaultOrientation = enumOrDefault(prefs[KEY_DEFAULT_ORIENT], com.aether.player.core.model.DefaultOrientation.AUTO_BY_RATIO),
             videoQualityMode = enumOrDefault(prefs[KEY_QUALITY_MODE], VideoQualityMode.BATTERY_SAVER),
+            upscalePreset = enumOrDefault(prefs[KEY_UPSCALE_PRESET], com.aether.player.core.model.UpscalePreset.OFF),
             debandEnabled = prefs[KEY_DEBAND] ?: false,
             hwdecMode = enumOrDefault(prefs[KEY_HWDEC_MODE], HwDecMode.HW_PLUS),
             audioOutputMode = enumOrDefault(prefs[KEY_AO_MODE], AudioOutputMode.AUDIOTRACK),
             oledAccent = enumOrDefault(prefs[KEY_OLED_ACCENT], OledAccent.CYAN),
             autoSkipIntroHint = prefs[KEY_SKIP_INTRO] ?: true,
+            autoPlayNext = prefs[KEY_AUTO_PLAY_NEXT] ?: true,
             networkCacheMb = prefs[KEY_NET_CACHE_MB] ?: 64,
             customShaderPath = prefs[KEY_SHADER_PATH],
             customShaderName = prefs[KEY_SHADER_NAME],
@@ -78,12 +81,15 @@ class UserPreferences(private val context: Context) {
     suspend fun setVolumeBoostEnabled(enabled: Boolean) = edit { it[KEY_VOLUME_BOOST] = enabled }
     suspend fun setAutoMatchFrameRate(enabled: Boolean) = edit { it[KEY_MATCH_FPS] = enabled }
     suspend fun setAutoAdaptiveOrientation(enabled: Boolean) = edit { it[KEY_ADAPTIVE_ORIENT] = enabled }
+    suspend fun setDefaultOrientation(orient: com.aether.player.core.model.DefaultOrientation) = edit { it[KEY_DEFAULT_ORIENT] = orient.name }
     suspend fun setVideoQualityMode(mode: VideoQualityMode) = edit { it[KEY_QUALITY_MODE] = mode.name }
+    suspend fun setUpscalePreset(preset: com.aether.player.core.model.UpscalePreset) = edit { it[KEY_UPSCALE_PRESET] = preset.name }
     suspend fun setDebandEnabled(enabled: Boolean) = edit { it[KEY_DEBAND] = enabled }
     suspend fun setHwDecMode(mode: HwDecMode) = edit { it[KEY_HWDEC_MODE] = mode.name }
     suspend fun setAudioOutputMode(mode: AudioOutputMode) = edit { it[KEY_AO_MODE] = mode.name }
     suspend fun setOledAccent(accent: OledAccent) = edit { it[KEY_OLED_ACCENT] = accent.name }
     suspend fun setAutoSkipIntroHint(enabled: Boolean) = edit { it[KEY_SKIP_INTRO] = enabled }
+    suspend fun setAutoPlayNext(enabled: Boolean) = edit { it[KEY_AUTO_PLAY_NEXT] = enabled }
     suspend fun setNetworkCacheMb(mb: Int) = edit { it[KEY_NET_CACHE_MB] = mb }
     suspend fun setSubFontSize(size: Int) = edit { it[KEY_SUB_FONT_SIZE] = size }
     suspend fun setSubBorderSize(size: Float) = edit { it[KEY_SUB_BORDER_SIZE] = size }
@@ -237,6 +243,8 @@ class UserPreferences(private val context: Context) {
         val KEY_VOLUME_BOOST = booleanPreferencesKey("volume_boost")
         val KEY_MATCH_FPS = booleanPreferencesKey("match_fps")
         val KEY_ADAPTIVE_ORIENT = booleanPreferencesKey("adaptive_orient")
+        val KEY_DEFAULT_ORIENT = stringPreferencesKey("default_orient")
+        val KEY_UPSCALE_PRESET = stringPreferencesKey("upscale_preset")
         val KEY_ADAPTIVE_WEIGHTS = stringPreferencesKey("adaptive_orient_weights")
         val KEY_QUALITY_MODE = stringPreferencesKey("quality_mode")
         val KEY_DEBAND = booleanPreferencesKey("deband")
@@ -244,6 +252,7 @@ class UserPreferences(private val context: Context) {
         val KEY_AO_MODE = stringPreferencesKey("ao_mode")
         val KEY_OLED_ACCENT = stringPreferencesKey("oled_accent")
         val KEY_SKIP_INTRO = booleanPreferencesKey("skip_intro")
+        val KEY_AUTO_PLAY_NEXT = booleanPreferencesKey("auto_play_next")
         val KEY_NET_CACHE_MB = intPreferencesKey("net_cache_mb")
         val KEY_SHADER_PATH = stringPreferencesKey("shader_path")
         val KEY_SHADER_NAME = stringPreferencesKey("shader_name")

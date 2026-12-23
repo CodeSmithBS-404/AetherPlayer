@@ -1,11 +1,16 @@
 package com.aether.player.ui.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,42 +25,62 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aether.player.AetherApplication
+import com.aether.player.BuildConfig
+import com.aether.player.core.crash.CrashLogger
 import com.aether.player.core.model.AppSettings
 import com.aether.player.core.model.AudioOutputMode
 import com.aether.player.core.model.BackgroundPlayMode
+import com.aether.player.core.model.DefaultOrientation
 import com.aether.player.core.model.HwDecMode
 import com.aether.player.core.model.OledAccent
+import com.aether.player.core.model.UpscalePreset
 import com.aether.player.core.model.VideoQualityMode
+import com.aether.player.core.update.AppUpdater
+import com.aether.player.core.update.UpdateInfo
 import com.aether.player.ui.theme.OledBlack
 import com.aether.player.ui.theme.OledBorder
 import com.aether.player.ui.theme.OledSurface
@@ -75,6 +100,14 @@ fun SettingsScreen(
     val prefs = app.userPreferences
     val settings by prefs.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
     val scope = rememberCoroutineScope()
+
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateStatus by remember { mutableStateOf<String?>(null) }
+    var downloadProgress by remember { mutableFloatStateOf(-1f) }
+
+    var showCrashDialog by remember { mutableStateOf(false) }
+    var lastCrashText by remember { mutableStateOf(CrashLogger.readLastCrash(context)) }
 
     val shaderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -124,6 +157,75 @@ fun SettingsScreen(
         ) {
             item { Spacer(Modifier.height(4.dp)) }
 
+            // App Updates & Auto-Updater
+            item {
+                SettingsSection("Updates & Version") {
+                    Text(
+                        "Installed: v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.8f),
+                    )
+                    updateStatus?.let { status ->
+                        Text(status, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                    if (downloadProgress in 0f..1f) {
+                        LinearProgressIndicator(
+                            progress = { downloadProgress },
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                checkingUpdate = true
+                                updateStatus = "Checking GitHub Releases…"
+                                scope.launch {
+                                    AppUpdater.checkForUpdate()
+                                        .onSuccess { info ->
+                                            updateInfo = info
+                                            updateStatus = if (info.isUpdateAvailable) {
+                                                "New version v${info.versionName} (code ${info.remoteVersionCode}) available!"
+                                            } else {
+                                                "You are on the latest build."
+                                            }
+                                        }
+                                        .onFailure { e ->
+                                            updateStatus = "Update check failed: ${e.message}"
+                                        }
+                                    checkingUpdate = false
+                                }
+                            },
+                            enabled = !checkingUpdate && downloadProgress < 0f,
+                        ) {
+                            Icon(Icons.Rounded.SystemUpdate, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (checkingUpdate) "Checking…" else "Check for Updates")
+                        }
+
+                        val readyUpdate = updateInfo
+                        if (readyUpdate != null && readyUpdate.isUpdateAvailable) {
+                            Button(
+                                onClick = {
+                                    downloadProgress = 0f
+                                    updateStatus = "Downloading AetherPlayer-release.apk…"
+                                    scope.launch {
+                                        AppUpdater.downloadAndInstall(context, readyUpdate.downloadUrl) { p ->
+                                            downloadProgress = p
+                                        }.onFailure { e ->
+                                            updateStatus = "Download failed: ${e.message}"
+                                        }
+                                        downloadProgress = -1f
+                                    }
+                                },
+                                enabled = downloadProgress < 0f,
+                            ) {
+                                Text("Install Update")
+                            }
+                        }
+                    }
+                }
+            }
+
             // Appearance / OLED Accent
             item {
                 SettingsSection("OLED Appearance") {
@@ -149,9 +251,63 @@ fun SettingsScreen(
                 }
             }
 
+            // GPU Resolution Upscaling Engine
+            item {
+                SettingsSection("GPU Upscaling / Super-Resolution") {
+                    Text("Powered by libplacebo (gpu-next) & bundled GLSL shaders", style = MaterialTheme.typography.bodyMedium)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        UpscalePreset.entries.forEach { preset ->
+                            val selected = settings.upscalePreset == preset
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else OledBlack)
+                                    .border(
+                                        0.75.dp,
+                                        if (selected) MaterialTheme.colorScheme.primary else OledBorder,
+                                        RoundedCornerShape(12.dp),
+                                    )
+                                    .clickable { scope.launch { prefs.setUpscalePreset(preset) } }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(preset.label, style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), color = if (selected) MaterialTheme.colorScheme.primary else Color.White)
+                                    Text(preset.subtitle, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp))
+                                }
+                                Text(
+                                    preset.batteryTag,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = when (preset.batteryTag) {
+                                        "Low" -> Color(0xFF00E676)
+                                        "Medium" -> Color(0xFFFFB300)
+                                        else -> Color(0xFFFF5252)
+                                    },
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(0x22FFFFFF))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Playback & Decoder Engine
             item {
-                SettingsSection("Decoder & Visual Pipeline") {
+                SettingsSection("Decoder, Orientation & Pipeline") {
+                    Text("Default Orientation", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(DefaultOrientation.entries) { orient ->
+                            FilterChip(
+                                selected = settings.defaultOrientation == orient,
+                                onClick = { scope.launch { prefs.setDefaultOrientation(orient) } },
+                                label = { Text(orient.label) },
+                            )
+                        }
+                    }
                     Text("Hardware Decoder Mode", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(HwDecMode.entries) { mode ->
@@ -180,6 +336,9 @@ fun SettingsScreen(
                     }
                     SettingsSwitch("Adaptive Auto-Orientation", "Smart Portrait/Landscape using active-frame detection & learning", settings.autoAdaptiveOrientation) {
                         scope.launch { prefs.setAutoAdaptiveOrientation(it) }
+                    }
+                    SettingsSwitch("Auto-Play Next Episode", "5-second dismissible Up Next card at video end", settings.autoPlayNext) {
+                        scope.launch { prefs.setAutoPlayNext(it) }
                     }
                     SettingsSwitch("Intro / Outro Skip Chip", "Auto-detect OP/ED/Intro MKV chapters", settings.autoSkipIntroHint) {
                         scope.launch { prefs.setAutoSkipIntroHint(it) }
@@ -346,8 +505,93 @@ fun SettingsScreen(
                 }
             }
 
+            // Diagnostics / Crash Logs
+            item {
+                SettingsSection("Diagnostics & Crash Logs") {
+                    val hasCrash = !lastCrashText.isNullOrBlank()
+                    Text(
+                        if (hasCrash) "A crash report was captured. Tap to inspect or copy."
+                        else "No crashes recorded — everything is clean.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                lastCrashText = CrashLogger.readLastCrash(context)
+                                showCrashDialog = true
+                            },
+                        ) {
+                            Icon(Icons.Rounded.BugReport, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("View Crash Log")
+                        }
+                        if (hasCrash) {
+                            TextButton(
+                                onClick = {
+                                    CrashLogger.clear(context)
+                                    lastCrashText = null
+                                    Toast.makeText(context, "Crash log cleared", Toast.LENGTH_SHORT).show()
+                                },
+                            ) {
+                                Text("Clear")
+                            }
+                        }
+                    }
+                }
+            }
+
             item { Spacer(Modifier.height(28.dp)) }
         }
+    }
+
+    if (showCrashDialog) {
+        AlertDialog(
+            onDismissRequest = { showCrashDialog = false },
+            containerColor = OledSurfaceContainer,
+            title = { Text("Last Crash Report") },
+            text = {
+                val content = lastCrashText
+                if (content.isNullOrBlank()) {
+                    Text("No crash log found in app storage.", style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(280.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(OledBlack)
+                            .padding(10.dp)
+                            .verticalScroll(rememberScrollState())
+                            .horizontalScroll(rememberScrollState()),
+                    ) {
+                        Text(
+                            text = content,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.5.sp,
+                            color = Color(0xFFFFB4AB),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (!lastCrashText.isNullOrBlank()) {
+                    Button(
+                        onClick = {
+                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(ClipData.newPlainText("AetherPlayer Crash Report", lastCrashText))
+                            Toast.makeText(context, "Crash report copied", Toast.LENGTH_SHORT).show()
+                        },
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Copy Report")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCrashDialog = false }) { Text("Close") }
+            },
+        )
     }
 }
 

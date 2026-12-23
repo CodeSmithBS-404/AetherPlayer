@@ -43,10 +43,26 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Run Unit Tests (DSA & Background-Play State Machine)
+      - name: Prepare optional CI signing keystore
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
+            echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "RELEASE_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "Using signing keystore from GitHub Actions Secrets."
+          else
+            echo "No SIGNING_KEYSTORE_BASE64 secret set; falling back to persistent app/aether-sideload.jks."
+          fi
+
+      - name: Run Unit Tests (DSA, Background-Play, Orientation, TitleCleaner, LrcParser, VaultCrypto)
         run: ./gradlew testDebugUnitTest --stacktrace
 
       - name: Build R8 Release-Optimized APK
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --stacktrace
 
       - name: Prepare AetherPlayer-release.apk
@@ -59,25 +75,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))
+          VERSION_NAME="2.0.${GITHUB_RUN_NUMBER}"
           COMMIT_MSG="$(git log -1 --pretty=%B)"
-          NOTES="Automated R8-optimized AOT release build from commit ${GITHUB_SHA}
+          NOTES="vName:${VERSION_NAME} | vCode:${VERSION_CODE}
+
+          Automated R8-optimized AOT release build from commit ${GITHUB_SHA}
 
           ### Latest Commit
           ${COMMIT_MSG}
 
-          ### Install
+          ### Install / Update In Place
           Tap \`AetherPlayer-release.apk\` below and allow installing unknown apps if prompted.
-          Full R8 shrinking + resource shrinking enabled for 120Hz butter-smooth scrolling across \`arm64-v8a\`, \`armeabi-v7a\`, and \`x86_64\` (Android 8.0 / API 26+, 16 KB page-size compliant)."
+          Uses canonical package \`com.codesmith.aetherplayer\` with consistent signing so newer builds update directly over older ones without duplicates.
+          Full R8 shrinking + resource shrinking enabled across \`arm64-v8a\`, \`armeabi-v7a\`, and \`x86_64\` (Android 8.0 / API 26+, 16 KB page-size compliant)."
 
           if gh release view latest-release >/dev/null 2>&1; then
             gh release upload latest-release AetherPlayer-release.apk --clobber
             gh release edit latest-release \
-              --title "AetherPlayer — Latest Release Build (R8)" \
+              --title "AetherPlayer v${VERSION_NAME} — Latest Release (R8)" \
               --notes "$NOTES" \
               --latest
           else
             gh release create latest-release AetherPlayer-release.apk \
-              --title "AetherPlayer — Latest Release Build (R8)" \
+              --title "AetherPlayer v${VERSION_NAME} — Latest Release (R8)" \
               --latest \
               --notes "$NOTES"
           fi

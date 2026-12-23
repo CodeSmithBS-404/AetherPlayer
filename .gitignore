@@ -26,6 +26,8 @@ captures/
 *.class
 *.keystore
 *.jks
+# Persistent deterministic open-source sideload fallback keystore (used only when CI secrets are unset)
+!app/aether-sideload.jks
 output-metadata.json
 
 # Logs & OS artifacts

@@ -1,6 +1,7 @@
 package com.aether.player.ui.library
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.graphics.Bitmap
@@ -8,6 +9,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,12 +25,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -37,6 +44,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Lock
@@ -66,6 +74,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -96,6 +105,12 @@ import com.aether.player.core.model.GlobalSortField
 import com.aether.player.core.model.SeriesGroup
 import com.aether.player.core.model.SortDirection
 import com.aether.player.core.model.VideoItem
+import com.aether.player.core.update.AppUpdater
+import com.aether.player.player.AudioQueueManager
+import com.aether.player.player.PlayerActivity
+import com.aether.player.ui.audio.AudioMiniPlayerBar
+import com.aether.player.ui.audio.AudioPlayerOverlay
+import com.aether.player.ui.components.AetherWordmark
 import com.aether.player.ui.network.NetworkScreen
 import com.aether.player.ui.theme.OledBlack
 import com.aether.player.ui.theme.OledBorder
@@ -103,21 +118,48 @@ import com.aether.player.ui.theme.OledSurface
 import com.aether.player.ui.theme.OledSurfaceContainer
 import com.aether.player.ui.theme.OledSurfaceHigh
 import com.aether.player.ui.vault.VaultScreen
+import kotlinx.coroutines.launch
 
 @Composable
 fun LibraryScreen(
-    onPlayVideo: (VideoItem) -> Unit,
-    onPlayStream: (uri: String, title: String?) -> Unit,
     onOpenSettings: () -> Unit,
     viewModel: LibraryViewModel = viewModel(),
 ) {
     val context = LocalContext.current
+    val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val audioState by AudioQueueManager.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
 
     var bottomTab by rememberSaveable { mutableStateOf(BottomNavTab.LIBRARY) }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
+    var hasUpdateBadge by remember { mutableStateOf(false) }
+
+    val libraryListState = rememberLazyListState()
+    val musicListState = rememberLazyListState()
+
+    // Non-blocking background check for update badge on Settings icon
+    LaunchedEffect(Unit) {
+        AppUpdater.checkForUpdate().onSuccess { info ->
+            hasUpdateBadge = info.isUpdateAvailable
+        }
+    }
+
+    // Apply FLAG_SECURE whenever Private Vault tab is visible so screenshots/Recents are blocked
+    DisposableEffect(bottomTab, activity) {
+        if (bottomTab == BottomNavTab.VAULT) {
+            activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            if (bottomTab == BottomNavTab.VAULT) {
+                activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
 
     val requiredPermissions = remember {
         when {
@@ -190,108 +232,178 @@ fun LibraryScreen(
         }
     }
 
+    fun goVideoHome() {
+        val alreadyRoot = bottomTab == BottomNavTab.LIBRARY &&
+            state.selectedFolderPath == null &&
+            state.selectedSeriesName == null &&
+            !searchExpanded &&
+            state.searchQuery.isBlank()
+        AudioQueueManager.collapseFullPlayer()
+        bottomTab = BottomNavTab.LIBRARY
+        viewModel.closeSubView()
+        if (searchExpanded || state.searchQuery.isNotBlank()) {
+            searchExpanded = false
+            viewModel.onSearchQueryChange("")
+        }
+        if (alreadyRoot) {
+            scope.launch { libraryListState.animateScrollToItem(0) }
+        }
+    }
+
+    fun goAudioHome() {
+        val wasExpanded = audioState.isExpanded
+        AudioQueueManager.collapseFullPlayer()
+        if (bottomTab == BottomNavTab.MUSIC && !wasExpanded) {
+            scope.launch { musicListState.animateScrollToItem(0) }
+        }
+        bottomTab = BottomNavTab.MUSIC
+    }
+
     val inSubView = state.selectedFolderPath != null || state.selectedSeriesName != null
-    BackHandler(enabled = inSubView && bottomTab == BottomNavTab.LIBRARY) {
+    BackHandler(enabled = audioState.isExpanded) {
+        AudioQueueManager.collapseFullPlayer()
+    }
+    BackHandler(enabled = !audioState.isExpanded && inSubView && bottomTab == BottomNavTab.LIBRARY) {
         viewModel.closeSubView()
     }
 
-    Scaffold(
-        containerColor = OledBlack,
-        bottomBar = {
-            NavigationBar(
-                containerColor = OledSurface,
-                tonalElevation = 0.dp,
-                modifier = Modifier.border(0.5.dp, OledBorder),
-            ) {
-                val itemColors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                )
-                NavigationBarItem(
-                    selected = bottomTab == BottomNavTab.LIBRARY,
-                    onClick = { bottomTab = BottomNavTab.LIBRARY },
-                    icon = { Icon(Icons.Rounded.VideoLibrary, "Library") },
-                    label = { Text("Library") },
-                    colors = itemColors,
-                )
-                NavigationBarItem(
-                    selected = bottomTab == BottomNavTab.MUSIC,
-                    onClick = { bottomTab = BottomNavTab.MUSIC },
-                    icon = { Icon(Icons.Rounded.LibraryMusic, "Music") },
-                    label = { Text("Music") },
-                    colors = itemColors,
-                )
-                NavigationBarItem(
-                    selected = bottomTab == BottomNavTab.NETWORK,
-                    onClick = { bottomTab = BottomNavTab.NETWORK },
-                    icon = { Icon(Icons.Rounded.Lan, "Network") },
-                    label = { Text("Network") },
-                    colors = itemColors,
-                )
-                NavigationBarItem(
-                    selected = bottomTab == BottomNavTab.VAULT,
-                    onClick = { bottomTab = BottomNavTab.VAULT },
-                    icon = { Icon(Icons.Rounded.Lock, "Vault") },
-                    label = { Text("Vault") },
-                    colors = itemColors,
-                )
-            }
-        },
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .background(OledBlack),
-        ) {
-            when (bottomTab) {
-                BottomNavTab.NETWORK -> NetworkScreen(onPlayStream = onPlayStream)
-                BottomNavTab.VAULT -> VaultScreen(onPlayVaultVideo = { uri, title -> onPlayStream(uri, title) })
-                BottomNavTab.MUSIC -> {
-                    if (!hasPermission) {
-                        PermissionRequestPane(onGrantClick = { permissionLauncher.launch(requiredPermissions) })
-                    } else {
-                        MusicContentPane(
-                            state = state,
-                            searchExpanded = searchExpanded,
-                            onToggleSearch = {
-                                searchExpanded = !searchExpanded
-                                if (!searchExpanded) viewModel.onSearchQueryChange("")
+    Box(modifier = Modifier.fillMaxSize().background(OledBlack)) {
+        Scaffold(
+            containerColor = OledBlack,
+            bottomBar = {
+                Column(modifier = Modifier.fillMaxWidth().background(OledBlack)) {
+                    // Persistent Audio Mini-Player above bottom navigation bar
+                    if (audioState.currentTrack != null && !audioState.isExpanded) {
+                        AudioMiniPlayerBar()
+                    }
+                    NavigationBar(
+                        containerColor = OledSurface,
+                        tonalElevation = 0.dp,
+                        modifier = Modifier.border(0.5.dp, OledBorder),
+                    ) {
+                        val itemColors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        )
+                        NavigationBarItem(
+                            selected = bottomTab == BottomNavTab.LIBRARY,
+                            onClick = { goVideoHome() },
+                            icon = { Icon(Icons.Rounded.VideoLibrary, "Library") },
+                            label = { Text("Library") },
+                            colors = itemColors,
+                        )
+                        NavigationBarItem(
+                            selected = bottomTab == BottomNavTab.MUSIC,
+                            onClick = { goAudioHome() },
+                            icon = { Icon(Icons.Rounded.LibraryMusic, "Music") },
+                            label = { Text("Music") },
+                            colors = itemColors,
+                        )
+                        NavigationBarItem(
+                            selected = bottomTab == BottomNavTab.NETWORK,
+                            onClick = {
+                                AudioQueueManager.collapseFullPlayer()
+                                bottomTab = BottomNavTab.NETWORK
                             },
-                            onSearchChange = viewModel::onSearchQueryChange,
-                            onOpenGlobalSort = { showSortSheet = true },
-                            onRefresh = viewModel::refreshLibrary,
-                            onOpenSettings = onOpenSettings,
-                            onPlayTrack = onPlayVideo,
+                            icon = { Icon(Icons.Rounded.Lan, "Network") },
+                            label = { Text("Network") },
+                            colors = itemColors,
+                        )
+                        NavigationBarItem(
+                            selected = bottomTab == BottomNavTab.VAULT,
+                            onClick = {
+                                AudioQueueManager.collapseFullPlayer()
+                                bottomTab = BottomNavTab.VAULT
+                            },
+                            icon = { Icon(Icons.Rounded.Lock, "Vault") },
+                            label = { Text("Vault") },
+                            colors = itemColors,
                         )
                     }
                 }
-                BottomNavTab.LIBRARY -> {
-                    if (!hasPermission) {
-                        PermissionRequestPane(onGrantClick = { permissionLauncher.launch(requiredPermissions) })
-                    } else {
-                        LibraryContentPane(
-                            state = state,
-                            searchExpanded = searchExpanded,
-                            onToggleSearch = {
-                                searchExpanded = !searchExpanded
-                                if (!searchExpanded) viewModel.onSearchQueryChange("")
-                            },
-                            onSearchChange = viewModel::onSearchQueryChange,
-                            onTabSelected = viewModel::onTabSelected,
-                            onOpenGlobalSort = { showSortSheet = true },
-                            onRefresh = viewModel::refreshLibrary,
-                            onOpenFolder = viewModel::openFolder,
-                            onOpenSeries = viewModel::openSeries,
-                            onCloseSubView = viewModel::closeSubView,
-                            onOpenSettings = onOpenSettings,
-                            onPlayVideo = onPlayVideo,
-                        )
+            },
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .background(OledBlack),
+            ) {
+                when (bottomTab) {
+                    BottomNavTab.NETWORK -> NetworkScreen(
+                        onPlayStream = { uri, title ->
+                            PlayerActivity.launchStream(context = context, uri = uri, title = title)
+                        },
+                    )
+                    BottomNavTab.VAULT -> VaultScreen()
+                    BottomNavTab.MUSIC -> {
+                        if (!hasPermission) {
+                            PermissionRequestPane(onGrantClick = { permissionLauncher.launch(requiredPermissions) })
+                        } else {
+                            MusicContentPane(
+                                state = state,
+                                listState = musicListState,
+                                searchExpanded = searchExpanded,
+                                hasUpdateBadge = hasUpdateBadge,
+                                onToggleSearch = {
+                                    searchExpanded = !searchExpanded
+                                    if (!searchExpanded) viewModel.onSearchQueryChange("")
+                                },
+                                onSearchChange = viewModel::onSearchQueryChange,
+                                onOpenGlobalSort = { showSortSheet = true },
+                                onRefresh = viewModel::refreshLibrary,
+                                onOpenSettings = onOpenSettings,
+                                onGoHome = { goVideoHome() },
+                                onPlayTrackAt = { idx ->
+                                    AudioQueueManager.playMusicQueue(
+                                        context = context,
+                                        tracks = state.musicTracks,
+                                        startIndex = idx,
+                                        expand = false,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    BottomNavTab.LIBRARY -> {
+                        if (!hasPermission) {
+                            PermissionRequestPane(onGrantClick = { permissionLauncher.launch(requiredPermissions) })
+                        } else {
+                            LibraryContentPane(
+                                state = state,
+                                listState = libraryListState,
+                                searchExpanded = searchExpanded,
+                                hasUpdateBadge = hasUpdateBadge,
+                                onToggleSearch = {
+                                    searchExpanded = !searchExpanded
+                                    if (!searchExpanded) viewModel.onSearchQueryChange("")
+                                },
+                                onSearchChange = viewModel::onSearchQueryChange,
+                                onTabSelected = viewModel::onTabSelected,
+                                onOpenGlobalSort = { showSortSheet = true },
+                                onRefresh = viewModel::refreshLibrary,
+                                onOpenFolder = viewModel::openFolder,
+                                onOpenSeries = viewModel::openSeries,
+                                onCloseSubView = viewModel::closeSubView,
+                                onGoHome = { goVideoHome() },
+                                onOpenSettings = onOpenSettings,
+                                onPlayVideo = { video ->
+                                    AudioQueueManager.setVideoPlaylist(state.videos)
+                                    PlayerActivity.launchVideo(context, video)
+                                },
+                            )
+                        }
                     }
                 }
             }
         }
+
+        // Full-Screen Audio Interface overlay with synced .lrc lyrics & reorderable Up Next queue
+        AudioPlayerOverlay(
+            onGoHome = { goVideoHome() },
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 
     if (showSortSheet) {
@@ -307,7 +419,9 @@ fun LibraryScreen(
 @Composable
 private fun LibraryContentPane(
     state: LibraryUiState,
+    listState: LazyListState,
     searchExpanded: Boolean,
+    hasUpdateBadge: Boolean,
     onToggleSearch: () -> Unit,
     onSearchChange: (String) -> Unit,
     onTabSelected: (LibraryTab) -> Unit,
@@ -316,6 +430,7 @@ private fun LibraryContentPane(
     onOpenFolder: (FolderGroup) -> Unit,
     onOpenSeries: (SeriesGroup) -> Unit,
     onCloseSubView: () -> Unit,
+    onGoHome: () -> Unit,
     onOpenSettings: () -> Unit,
     onPlayVideo: (VideoItem) -> Unit,
 ) {
@@ -323,13 +438,16 @@ private fun LibraryContentPane(
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopMediaBar(
-            titlePrefix = if (subViewTitle == null) "Aether" else null,
-            titleText = subViewTitle ?: "Player",
+            useWordmark = subViewTitle == null,
+            titleText = subViewTitle.orEmpty(),
             showBack = subViewTitle != null,
+            showHome = subViewTitle != null,
             sortConfig = state.globalSort,
             isRefreshing = state.isRefreshing,
             searchExpanded = searchExpanded,
+            hasUpdateBadge = hasUpdateBadge,
             onBack = onCloseSubView,
+            onGoHome = onGoHome,
             onOpenGlobalSort = onOpenGlobalSort,
             onRefresh = onRefresh,
             onToggleSearch = onToggleSearch,
@@ -345,6 +463,7 @@ private fun LibraryContentPane(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -437,23 +556,29 @@ private fun LibraryContentPane(
 @Composable
 private fun MusicContentPane(
     state: LibraryUiState,
+    listState: LazyListState,
     searchExpanded: Boolean,
+    hasUpdateBadge: Boolean,
     onToggleSearch: () -> Unit,
     onSearchChange: (String) -> Unit,
     onOpenGlobalSort: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
-    onPlayTrack: (VideoItem) -> Unit,
+    onGoHome: () -> Unit,
+    onPlayTrackAt: (Int) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         TopMediaBar(
-            titlePrefix = null,
+            useWordmark = false,
             titleText = "Music",
             showBack = false,
+            showHome = true,
             sortConfig = state.globalSort,
             isRefreshing = state.isRefreshing,
             searchExpanded = searchExpanded,
+            hasUpdateBadge = hasUpdateBadge,
             onBack = {},
+            onGoHome = onGoHome,
             onOpenGlobalSort = onOpenGlobalSort,
             onRefresh = onRefresh,
             onToggleSearch = onToggleSearch,
@@ -469,6 +594,7 @@ private fun MusicContentPane(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -481,8 +607,8 @@ private fun MusicContentPane(
                     )
                 }
             } else {
-                items(state.musicTracks, key = { "mus_${it.mediaKey}" }, contentType = { "music" }) { track ->
-                    val click = remember(track.mediaKey) { { onPlayTrack(track) } }
+                itemsIndexed(state.musicTracks, key = { _, track -> "mus_${track.mediaKey}" }, contentType = { _, _ -> "music" }) { index, track ->
+                    val click = remember(track.mediaKey, index) { { onPlayTrackAt(index) } }
                     MusicListItem(track = track, onClick = click)
                 }
             }
@@ -492,32 +618,42 @@ private fun MusicContentPane(
 
 @Composable
 private fun TopMediaBar(
-    titlePrefix: String?,
+    useWordmark: Boolean,
     titleText: String,
     showBack: Boolean,
+    showHome: Boolean,
     sortConfig: GlobalSortConfig,
     isRefreshing: Boolean,
     searchExpanded: Boolean,
+    hasUpdateBadge: Boolean,
     onBack: () -> Unit,
+    onGoHome: () -> Unit,
     onOpenGlobalSort: () -> Unit,
     onRefresh: () -> Unit,
     onToggleSearch: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 10.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (showBack) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onBackground)
             }
         }
-        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            if (titlePrefix != null) {
-                Text(titlePrefix, style = MaterialTheme.typography.headlineSmall.copy(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.ExtraBold))
+        Box(modifier = Modifier.weight(1f).padding(start = 4.dp), contentAlignment = Alignment.CenterStart) {
+            if (useWordmark) {
+                AetherWordmark()
+            } else {
+                Text(titleText, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(titleText, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+
+        if (showHome) {
+            IconButton(onClick = onGoHome, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Home, "Home", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+            }
         }
 
         // Prominent Global Sort Chip
@@ -527,26 +663,38 @@ private fun TopMediaBar(
                 .background(OledSurfaceContainer)
                 .border(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(50))
                 .clickable(onClick = onOpenGlobalSort)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 9.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Icon(Icons.AutoMirrored.Rounded.Sort, "Global Sort", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-            Text(sortConfig.chipLabel, style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary), maxLines = 1)
+            Icon(Icons.AutoMirrored.Rounded.Sort, "Global Sort", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+            Text(sortConfig.chipLabel, style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary, fontSize = 11.sp), maxLines = 1)
         }
 
         if (isRefreshing) {
-            CircularProgressIndicator(modifier = Modifier.padding(horizontal = 10.dp).size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+            CircularProgressIndicator(modifier = Modifier.padding(horizontal = 8.dp).size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
         } else {
-            IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
-                Icon(Icons.Rounded.Refresh, "Refresh", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            IconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Refresh, "Refresh", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(19.dp))
             }
         }
-        IconButton(onClick = onToggleSearch, modifier = Modifier.size(38.dp)) {
-            Icon(if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search, "Search", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(20.dp))
+        IconButton(onClick = onToggleSearch, modifier = Modifier.size(36.dp)) {
+            Icon(if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search, "Search", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(19.dp))
         }
-        IconButton(onClick = onOpenSettings, modifier = Modifier.size(38.dp)) {
-            Icon(Icons.Rounded.Settings, "Settings", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(20.dp))
+        Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Settings, "Settings", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(19.dp))
+            }
+            if (hasUpdateBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = (-6).dp, y = 6.dp)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+            }
         }
     }
 }

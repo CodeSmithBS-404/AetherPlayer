@@ -1,21 +1,39 @@
 package com.aether.player.data.local
 
 import android.content.Context
+import androidx.room.Dao
 import androidx.room.Database
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+
+@Dao
+interface VaultDao {
+    @Query("SELECT * FROM vault_items ORDER BY date_hidden_ms DESC")
+    suspend fun getAll(): List<VaultItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: VaultItemEntity)
+
+    @Query("DELETE FROM vault_items WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
 
 @Database(
     entities = [
         VideoEntity::class,
         VideoFtsEntity::class,
         VideoPlaybackStateEntity::class,
+        VaultItemEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class AetherDatabase : RoomDatabase() {
     abstract fun videoDao(): VideoDao
+    abstract fun vaultDao(): VaultDao
 
     companion object {
         private const val DB_NAME = "aether_player.db"

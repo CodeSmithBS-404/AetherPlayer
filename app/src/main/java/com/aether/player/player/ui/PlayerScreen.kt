@@ -59,6 +59,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.aether.player.core.model.OrientationDecision
 import com.aether.player.core.model.ScreenLockMode
 import com.aether.player.core.util.Formatters
 import com.aether.player.player.PlayerViewModel
@@ -74,7 +75,9 @@ fun PlayerScreen(
     mediaKey: String,
     uri: String,
     title: String?,
+    isVault: Boolean = false,
     onBack: () -> Unit,
+    onGoHome: () -> Unit = onBack,
     viewModel: PlayerViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -86,27 +89,18 @@ fun PlayerScreen(
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val maxSysVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
 
-    // Ultra-dim OLED brightness (-1.0..0.0 -> dark overlay, 0.0..1.0 -> system brightness)
     var brightnessLevel by remember { mutableFloatStateOf(0.5f) }
     var gestureHudText by remember { mutableStateOf<String?>(null) }
-    var doubleTapStackSide by remember { mutableIntStateOf(0) } // -1 left, +1 right
+    var doubleTapStackSide by remember { mutableIntStateOf(0) }
     var doubleTapStackSec by remember { mutableIntStateOf(0) }
     var lastDoubleTapAt by remember { mutableLongStateOf(0L) }
     var isInPipMode by remember { mutableStateOf(false) }
 
     val edgeRejectPx = with(density) { 24.dp.toPx() }
 
-    // External subtitle file picker
-    val subPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { pickedUri ->
+    val subPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { pickedUri ->
         pickedUri?.let {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    it,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-            }
+            runCatching { context.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             viewModel.addExternalSubtitle(it.toString())
         }
     }
@@ -115,21 +109,20 @@ fun PlayerScreen(
         viewModel.loadMedia(mediaKey = mediaKey, uri = uri, titleOverride = title)
     }
 
-    LaunchedEffect(state.requestedOrientationDecision, state.isAudioOnly) {
+    // Only update Activity orientation when engine makes a non-null decision
+    // (0 ms initial orientation is already applied in PlayerActivity.onCreate()!)
+    LaunchedEffect(state.requestedOrientationDecision) {
+        val decision = state.requestedOrientationDecision ?: return@LaunchedEffect
         if (state.isAudioOnly) {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             return@LaunchedEffect
         }
-        activity?.requestedOrientation = when (state.requestedOrientationDecision) {
-            com.aether.player.core.model.OrientationDecision.LANDSCAPE ->
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            com.aether.player.core.model.OrientationDecision.PORTRAIT ->
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-            null -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        activity?.requestedOrientation = when (decision) {
+            OrientationDecision.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            OrientationDecision.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         }
     }
 
-    // Apply brightness to Window (values <= 0 trigger OLED night dimmer overlay below min system brightness)
     LaunchedEffect(brightnessLevel) {
         val window = activity?.window ?: return@LaunchedEffect
         val lp = window.attributes
@@ -137,7 +130,6 @@ fun PlayerScreen(
         window.attributes = lp
     }
 
-    // PiP RemoteAction BroadcastReceiver
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
@@ -166,49 +158,31 @@ fun PlayerScreen(
         val aspect = if (state.videoWidth > 0 && state.videoHeight > 0) {
             val ratio = (state.videoWidth.toFloat() / state.videoHeight.toFloat()).coerceIn(0.45f, 2.35f)
             Rational((ratio * 1000).toInt(), 1000)
-        } else {
-            Rational(16, 9)
-        }
+        } else Rational(16, 9)
+
         val playPauseAction = RemoteAction(
-            Icon.createWithResource(
-                act,
-                if (state.isPaused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause,
-            ),
+            Icon.createWithResource(act, if (state.isPaused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause),
             if (state.isPaused) "Play" else "Pause",
             if (state.isPaused) "Play" else "Pause",
-            PendingIntent.getBroadcast(
-                act, 1, Intent(ACTION_PIP_PLAY_PAUSE).setPackage(act.packageName),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            ),
+            PendingIntent.getBroadcast(act, 1, Intent(ACTION_PIP_PLAY_PAUSE).setPackage(act.packageName), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE),
         )
         val rewindAction = RemoteAction(
             Icon.createWithResource(act, android.R.drawable.ic_media_rew),
-            "Back 10s",
-            "Back 10s",
-            PendingIntent.getBroadcast(
-                act, 2, Intent(ACTION_PIP_REWIND).setPackage(act.packageName),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            ),
+            "Back 10s", "Back 10s",
+            PendingIntent.getBroadcast(act, 2, Intent(ACTION_PIP_REWIND).setPackage(act.packageName), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE),
         )
         val forwardAction = RemoteAction(
             Icon.createWithResource(act, android.R.drawable.ic_media_ff),
-            "Forward 10s",
-            "Forward 10s",
-            PendingIntent.getBroadcast(
-                act, 3, Intent(ACTION_PIP_FORWARD).setPackage(act.packageName),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            ),
+            "Forward 10s", "Forward 10s",
+            PendingIntent.getBroadcast(act, 3, Intent(ACTION_PIP_FORWARD).setPackage(act.packageName), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE),
         )
-        val params = PictureInPictureParams.Builder()
-            .setAspectRatio(aspect)
-            .setActions(listOf(rewindAction, playPauseAction, forwardAction))
-            .build()
+        val params = PictureInPictureParams.Builder().setAspectRatio(aspect).setActions(listOf(rewindAction, playPauseAction, forwardAction)).build()
         isInPipMode = act.enterPictureInPictureMode(params)
     }
 
-    // Immersive bars + screen on + reset window brightness on dispose
-    DisposableEffect(activity, view) {
+    DisposableEffect(activity, view, isVault) {
         val window = activity?.window
+        if (isVault) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
         controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller?.hide(WindowInsetsCompat.Type.systemBars())
@@ -216,10 +190,8 @@ fun PlayerScreen(
         onDispose {
             controller?.show(WindowInsetsCompat.Type.systemBars())
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            window?.attributes = window.attributes?.apply {
-                screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-            }
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            if (isVault) window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            window?.attributes = window.attributes?.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
         }
     }
 
@@ -248,7 +220,6 @@ fun PlayerScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Precision Gesture Modifiers (24dp edge-rejection + brightness + 200% volume + scrub + pinch zoom + hold-2x)
     val gestureModifier = if (state.settings.gesturesEnabled && state.screenLockMode == ScreenLockMode.NONE && !isInPipMode) {
         Modifier
             .pointerInput(state.settings.doubleTapSeekSec, state.settings.holdSpeed) {
@@ -259,23 +230,14 @@ fun PlayerScreen(
                         val side = if (isLeft) -1 else 1
                         val now = System.currentTimeMillis()
                         val step = state.settings.doubleTapSeekSec
-                        if (side == doubleTapStackSide && now - lastDoubleTapAt < 1200L) {
-                            doubleTapStackSec += step
-                        } else {
-                            doubleTapStackSide = side
-                            doubleTapStackSec = step
-                        }
+                        if (side == doubleTapStackSide && now - lastDoubleTapAt < 1200L) doubleTapStackSec += step
+                        else { doubleTapStackSide = side; doubleTapStackSec = step }
                         lastDoubleTapAt = now
                         viewModel.seekBy(side * step.toDouble())
                         gestureHudText = if (isLeft) "« -${doubleTapStackSec}s" else "+${doubleTapStackSec}s »"
                     },
-                    onLongPress = {
-                        viewModel.startHoldSpeed()
-                    },
-                    onPress = {
-                        tryAwaitRelease()
-                        viewModel.endHoldSpeed()
-                    },
+                    onLongPress = { viewModel.startHoldSpeed() },
+                    onPress = { tryAwaitRelease(); viewModel.endHoldSpeed() },
                 )
             }
             .pointerInput(state.settings.volumeBoostEnabled, state.durationSec) {
@@ -283,12 +245,9 @@ fun PlayerScreen(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val width = size.width.toFloat()
                     val height = size.height.toFloat()
-                    // 24dp edge rejection so Android's system back/recents gestures work effortlessly
-                    if (down.position.x < edgeRejectPx || down.position.x > width - edgeRejectPx) {
-                        return@awaitEachGesture
-                    }
+                    if (down.position.x < edgeRejectPx || down.position.x > width - edgeRejectPx) return@awaitEachGesture
 
-                    var mode = 0 // 0=none, 1=bright, 2=vol, 3=scrub, 4=pinch
+                    var mode = 0
                     val startX = down.position.x
                     val startY = down.position.y
                     val startBrightness = brightnessLevel
@@ -318,21 +277,13 @@ fun PlayerScreen(
 
                         val change = pressed.first()
                         val dx = change.position.x - startX
-                        val dy = startY - change.position.y // up = positive
-
+                        val dy = startY - change.position.y
                         if (mode == 0 && (abs(dx) > slop || abs(dy) > slop)) {
-                            mode = when {
-                                abs(dx) > abs(dy) * 1.2f -> 3
-                                startX < width / 2f -> 1
-                                else -> 2
-                            }
+                            mode = when { abs(dx) > abs(dy) * 1.2f -> 3; startX < width / 2f -> 1; else -> 2 }
                         }
-
                         when (mode) {
                             1 -> {
-                                val delta = (dy / (height * 0.7f))
-                                // Allow dragging down to -0.45f for ultra-dim OLED night overlay
-                                val next = (startBrightness + delta).coerceIn(-0.45f, 1.0f)
+                                val next = (startBrightness + dy / (height * 0.7f)).coerceIn(-0.45f, 1.0f)
                                 brightnessLevel = next
                                 val pct = (((next + 0.45f) / 1.45f) * 100).toInt()
                                 gestureHudText = if (next < 0f) "Night Dim $pct%" else "Brightness ${(next * 100).toInt()}%"
@@ -340,14 +291,9 @@ fun PlayerScreen(
                             }
                             2 -> {
                                 val maxCombined = if (state.settings.volumeBoostEnabled) 2.0f else 1.0f
-                                val delta = (dy / (height * 0.7f)) * maxCombined
-                                val next = (startCombinedVol + delta).coerceIn(0f, maxCombined)
+                                val next = (startCombinedVol + (dy / (height * 0.7f)) * maxCombined).coerceIn(0f, maxCombined)
                                 if (next <= 1.0f) {
-                                    audioManager.setStreamVolume(
-                                        AudioManager.STREAM_MUSIC,
-                                        (next * maxSysVolume).toInt().coerceIn(0, maxSysVolume),
-                                        0,
-                                    )
+                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (next * maxSysVolume).toInt().coerceIn(0, maxSysVolume), 0)
                                     viewModel.setBoostVolumePercent(100)
                                     gestureHudText = "Volume ${(next * 100).toInt()}%"
                                 } else {
@@ -369,35 +315,22 @@ fun PlayerScreen(
                             }
                         }
                     }
-
-                    pendingScrubSec?.let { target -> viewModel.seekTo(target) }
+                    pendingScrubSec?.let { viewModel.seekTo(it) }
                     if (mode != 0) gestureHudText = null
                 }
             }
     } else {
-        Modifier.pointerInput(Unit) {
-            detectTapGestures(onTap = { viewModel.toggleHud() })
-        }
+        Modifier.pointerInput(Unit) { detectTapGestures(onTap = { viewModel.toggleHud() }) }
     }
 
-    // Auto-clear double-tap readout after 900ms
     LaunchedEffect(gestureHudText, lastDoubleTapAt) {
         if (gestureHudText != null && doubleTapStackSec > 0 && System.currentTimeMillis() - lastDoubleTapAt < 100L) {
             kotlinx.coroutines.delay(900L)
-            if (System.currentTimeMillis() - lastDoubleTapAt >= 850L) {
-                gestureHudText = null
-                doubleTapStackSec = 0
-            }
+            if (System.currentTimeMillis() - lastDoubleTapAt >= 850L) { gestureHudText = null; doubleTapStackSec = 0 }
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(OledBlack)
-            .then(gestureModifier),
-    ) {
-        // Zero-copy Android SurfaceView (NEVER TextureView)
+    Box(modifier = Modifier.fillMaxSize().background(OledBlack).then(gestureModifier)) {
         AndroidView(
             factory = { ctx ->
                 SurfaceView(ctx).apply {
@@ -420,50 +353,21 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // Ultra-Dim OLED Night Overlay (below Android minimum hardware brightness)
         if (brightnessLevel < 0f) {
             val dimAlpha = ((-brightnessLevel) / 0.45f * 0.78f).coerceIn(0f, 0.78f)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = dimAlpha)),
-            )
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = dimAlpha)))
         }
 
-        // Sleek OLED Now-Playing card when playing Music / Audio-only tracks
-        if (state.isAudioOnly && !isInPipMode) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(OledBlack),
-                contentAlignment = Alignment.Center,
-            ) {
-                GlassPill {
-                    Text(
-                        text = "♪  ${state.title}",
-                        style = MaterialTheme.typography.titleMedium.copy(color = Color.White),
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
-                    )
-                }
-            }
-        }
-
-        // Hide HUD chrome while in Picture-in-Picture mode
         if (!isInPipMode) {
             PlayerHud(
                 state = state,
                 positionFlow = viewModel.positionSec,
-                onBack = {
-                    viewModel.persistPlaybackState()
-                    onBack()
-                },
+                onBack = { viewModel.persistPlaybackState(); onBack() },
+                onGoHome = { viewModel.persistPlaybackState(); onGoHome() },
                 onTogglePlayPause = viewModel::togglePlayPause,
                 onSeekTo = viewModel::seekTo,
                 onSeekBy = viewModel::seekBy,
-                onEnterBackgroundPlay = {
-                    viewModel.enterManualBackgroundPlay()
-                    activity?.moveTaskToBack(true)
-                },
+                onEnterBackgroundPlay = { viewModel.enterManualBackgroundPlay(); activity?.moveTaskToBack(true) },
                 onEnterPip = { enterPip() },
                 onOpenSheet = viewModel::openSheet,
                 onCloseSheet = viewModel::closeSheet,
@@ -476,7 +380,7 @@ fun PlayerScreen(
                 onSelectSecondarySub = viewModel::selectSecondarySubTrack,
                 onSubDelayChange = viewModel::setSubDelayMs,
                 onPickExternalSub = { subPicker.launch(arrayOf("*/*")) },
-                onToggleQualityMode = viewModel::toggleVideoQualityMode,
+                onSelectUpscalePreset = viewModel::setUpscalePreset,
                 onToggleDeband = viewModel::toggleDeband,
                 onUpdateVideoEq = viewModel::updateVideoEq,
                 onSetSpeed = viewModel::setSpeed,
@@ -489,41 +393,24 @@ fun PlayerScreen(
                 onSetLockMode = viewModel::setScreenLockMode,
                 onResetZoom = { viewModel.setZoomScale(1.0f) },
                 onSkipIntro = viewModel::skipActiveChapterPrompt,
+                onPlayUpNext = viewModel::playUpNextNow,
+                onDismissUpNext = viewModel::dismissUpNext,
                 onCycleAspect = viewModel::cycleAspectMode,
                 onToggleOrientation = viewModel::toggleOrientation,
             )
         }
 
-        // Center Precision Gesture Readout (Brightness / Boost / Scrub delta / Zoom)
         gestureHudText?.let { readout ->
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 GlassPill {
-                    Text(
-                        text = readout,
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
-                        ),
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-                    )
+                    Text(readout, style = MaterialTheme.typography.titleLarge.copy(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp), modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
                 }
             }
         }
 
         state.errorMessage?.let { message ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xCC000000))
-                    .padding(32.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.titleMedium.copy(color = Color(0xFFFF8A80)),
-                    textAlign = TextAlign.Center,
-                )
+            Box(modifier = Modifier.fillMaxSize().background(Color(0xCC000000)).padding(32.dp), contentAlignment = Alignment.Center) {
+                Text(message, style = MaterialTheme.typography.titleMedium.copy(color = Color(0xFFFF8A80)), textAlign = TextAlign.Center)
             }
         }
     }
