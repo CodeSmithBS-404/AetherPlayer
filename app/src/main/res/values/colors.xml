@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="oled_black">#FF000000</color>
+    <color name="aether_accent">#FF00E5FF</color>
+    <color name="ic_launcher_bg">#FF05080D</color>
+</resources>
