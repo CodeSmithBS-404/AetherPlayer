@@ -115,11 +115,17 @@ fun PlayerScreen(
         viewModel.loadMedia(mediaKey = mediaKey, uri = uri, titleOverride = title)
     }
 
-    LaunchedEffect(state.isLandscapeForced) {
-        activity?.requestedOrientation = if (state.isLandscapeForced) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    LaunchedEffect(state.requestedOrientationDecision, state.isAudioOnly) {
+        if (state.isAudioOnly) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            return@LaunchedEffect
+        }
+        activity?.requestedOrientation = when (state.requestedOrientationDecision) {
+            com.aether.player.core.model.OrientationDecision.LANDSCAPE ->
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            com.aether.player.core.model.OrientationDecision.PORTRAIT ->
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            null -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
@@ -233,6 +239,7 @@ fun PlayerScreen(
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     isInPipMode = activity?.isInPictureInPictureMode == true
+                    viewModel.onHostResume()
                 }
                 else -> Unit
             }
@@ -423,6 +430,24 @@ fun PlayerScreen(
             )
         }
 
+        // Sleek OLED Now-Playing card when playing Music / Audio-only tracks
+        if (state.isAudioOnly && !isInPipMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(OledBlack),
+                contentAlignment = Alignment.Center,
+            ) {
+                GlassPill {
+                    Text(
+                        text = "♪  ${state.title}",
+                        style = MaterialTheme.typography.titleMedium.copy(color = Color.White),
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
+                    )
+                }
+            }
+        }
+
         // Hide HUD chrome while in Picture-in-Picture mode
         if (!isInPipMode) {
             PlayerHud(
@@ -436,7 +461,7 @@ fun PlayerScreen(
                 onSeekTo = viewModel::seekTo,
                 onSeekBy = viewModel::seekBy,
                 onEnterBackgroundPlay = {
-                    viewModel.enterBackgroundPlay()
+                    viewModel.enterManualBackgroundPlay()
                     activity?.moveTaskToBack(true)
                 },
                 onEnterPip = { enterPip() },

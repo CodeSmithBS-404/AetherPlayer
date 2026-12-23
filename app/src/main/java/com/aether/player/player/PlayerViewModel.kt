@@ -13,13 +13,14 @@ import com.aether.player.core.model.AbLoopState
 import com.aether.player.core.model.AppSettings
 import com.aether.player.core.model.AspectMode
 import com.aether.player.core.model.AudioEqState
-import com.aether.player.core.model.BackgroundPlayMode
 import com.aether.player.core.model.BluetoothAudioProfile
 import com.aether.player.core.model.ChapterInfo
+import com.aether.player.core.model.OrientationDecision
 import com.aether.player.core.model.ScreenLockMode
 import com.aether.player.core.model.TrackInfo
 import com.aether.player.core.model.VideoEqState
 import com.aether.player.core.model.VideoQualityMode
+import com.aether.player.core.util.SeriesParser
 import dev.jdtech.mpv.MPVLib
 import dev.jdtech.mpv.MpvPlayerEvent
 import kotlinx.coroutines.Dispatchers
@@ -48,10 +49,13 @@ enum class PlayerSheet {
 data class PlayerUiState(
     val mediaKey: String = "",
     val title: String = "Loading…",
+    val isAudioOnly: Boolean = false,
+    val isManualBgPlayArmed: Boolean = false,
     val isPaused: Boolean = false,
     val isBuffering: Boolean = false,
     val isHudVisible: Boolean = true,
-    val isLandscapeForced: Boolean = false,
+    val requestedOrientationDecision: OrientationDecision? = null,
+    val isOrientationManuallyLocked: Boolean = false,
     val durationSec: Double = 0.0,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
@@ -85,11 +89,11 @@ data class PlayerUiState(
     val activeSheet: PlayerSheet? = null,
     val settings: AppSettings = AppSettings(),
 ) {
-    val selectedAudioId: Int? get() = audioTracks.firstOrNull { it.isSelected }?.id
-    val selectedSubId: Int? get() = subtitleTracks.firstOrNull { it.isSelected }?.id
-
     val decoderBadge: String
         get() {
+            if (isAudioOnly) {
+                return if (audioCodec.isNotBlank()) "AUDIO • ${audioCodec.uppercase()}" else "AUDIO"
+            }
             val mode = if (hwdecLabel.startsWith("mediacodec")) "HW" else "SW"
             val q = if (qualityMode == VideoQualityMode.QUALITY) "HDR+" else ""
             val fpsPart = if (fps >= 1.0) "${fps.toInt()}fps" else ""
@@ -106,14 +110,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     val engine: MpvPlayerEngine = PlayerSessionHolder.getOrCreateEngine(application)
     private val btMonitor = BluetoothAudioMonitor(application)
+    private val orientationEngine = AdaptiveOrientationEngine()
+    private val bgController get() = PlayerSessionHolder.backgroundController
 
     private val _uiState = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
-    /**
-     * Isolated position flow consumed only inside the seekbar leaf composable
-     * so playback ticks never trigger recomposition of the player or HUD pills.
-     */
     private val _positionSec = MutableStateFlow(0.0)
     val positionSec: StateFlow<Double> = _positionSec.asStateFlow()
 
@@ -122,8 +124,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var sleepTimerJob: Job? = null
     private var skipPromptDismissJob: Job? = null
     private var toastJob: Job? = null
+    private var cropProbeJob: Job? = null
     private var observersStarted = false
     private var loadedKey: String? = null
+    private var loadedFolderName: String = ""
     private var activeSurface: Surface? = null
     private var speedBeforeHold: Double = 1.0
     private var dismissedSkipChapterIndex: Int = -1
@@ -153,7 +157,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             btMonitor.activeRoute.collect { route ->
                 _uiState.update { it.copy(activeAudioRoute = route) }
-                // Auto-apply saved per-Bluetooth-device lip-sync profile on route switch!
                 val savedProfile = _uiState.value.settings.bluetoothProfiles
                     .firstOrNull { it.deviceKey == route.deviceKey }
                 if (savedProfile != null) {
@@ -172,25 +175,28 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         startEngineObservers()
 
-        // If returning to the exact same actively playing background video, do NOT reload!
-        if (loadedKey == mediaKey || PlayerSessionHolder.activeMediaKey.value == mediaKey && !engine.isInZeroVideoMode) {
-            if (loadedKey == mediaKey) return
-        }
+        // Returning to the same active session (e.g., tapping notification from background play)
         if (PlayerSessionHolder.activeMediaKey.value == mediaKey && engine.isInZeroVideoMode) {
             loadedKey = mediaKey
+            bgController.onReturnToForeground()
             PlayerSessionHolder.setBackgroundMode(false)
             _uiState.update {
                 it.copy(
                     mediaKey = mediaKey,
                     title = titleOverride?.takeIf { t -> t.isNotBlank() } ?: PlayerSessionHolder.activeTitle.value,
+                    isAudioOnly = bgController.isAudioOnly,
+                    isManualBgPlayArmed = false,
                     isPaused = engine.getPaused(),
                 )
             }
             return
         }
+        if (loadedKey == mediaKey) return
 
         loadedKey = mediaKey
         dismissedSkipChapterIndex = -1
+        cropProbeJob?.cancel()
+        orientationEngine.onNewVideoSession()
 
         viewModelScope.launch {
             val latestSettings = runCatching { prefs.settings.first() }.getOrDefault(currentSettings)
@@ -200,9 +206,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val savedAspect = AspectMode.entries.firstOrNull { it.name == savedState?.aspectMode }
                 ?: AspectMode.FIT
 
+            val audioOnly = videoItem?.isAudioOnly
+                ?: SeriesParser.isAudioOnlyPathOrUri(uri, videoItem?.mimeType)
+            bgController.onNewSession(audioOnly = audioOnly)
+            loadedFolderName = videoItem?.folderName ?: videoItem?.folderPath.orEmpty()
+
             val displayTitle = titleOverride?.takeIf { t -> t.isNotBlank() }
                 ?: videoItem?.title
-                ?: uri.substringAfterLast('/').substringBefore('?').ifBlank { "Video" }
+                ?: uri.substringAfterLast('/').substringBefore('?').ifBlank { if (audioOnly) "Audio" else "Video" }
 
             pendingRestoreAudioId = savedState?.audioTrackId
             pendingRestoreSubId = savedState?.subTrackId
@@ -213,14 +224,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             pendingRestoreAspect = savedAspect
             applySavedTracksOnLoad = savedState != null
 
-            PlayerSessionHolder.updateMetadata(mediaKey, displayTitle)
+            PlayerSessionHolder.updateMetadata(mediaKey, displayTitle, audioOnly)
             PlayerSessionHolder.setBackgroundMode(false)
+
+            // Instant orientation from LRU cache if previously analyzed
+            val cachedOrient = if (!audioOnly && latestSettings.autoAdaptiveOrientation) {
+                orientationEngine.getCachedResult(mediaKey)?.decision
+            } else null
 
             _positionSec.value = startSec
             _uiState.update {
                 it.copy(
                     mediaKey = mediaKey,
                     title = displayTitle,
+                    isAudioOnly = audioOnly,
+                    isManualBgPlayArmed = false,
                     durationSec = (videoItem?.durationMs ?: 0L) / 1000.0,
                     aspectMode = savedAspect,
                     audioDelayMs = pendingRestoreAudioDelayMs,
@@ -229,6 +247,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     abLoop = AbLoopState(),
                     zoomScale = 1.0f,
                     videoEq = VideoEqState(),
+                    requestedOrientationDecision = cachedOrient,
+                    isOrientationManuallyLocked = false,
                     settings = latestSettings,
                     errorMessage = null,
                 )
@@ -254,7 +274,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 if (paused) {
                     autoHideJob?.cancel()
                     persistPlaybackState()
-                } else if (_uiState.value.isHudVisible && _uiState.value.activeSheet == null) {
+                } else if (_uiState.value.isHudVisible && _uiState.value.activeSheet == null && !_uiState.value.isAudioOnly) {
                     scheduleAutoHide()
                 }
             }
@@ -317,7 +337,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             engine.mediaTitleFlow().filterNotNull().distinctUntilChanged().collect { title ->
                 if (title.isNotBlank() && _uiState.value.title == "Loading…") {
                     _uiState.update { it.copy(title = title) }
-                    PlayerSessionHolder.updateMetadata(_uiState.value.mediaKey, title)
+                    PlayerSessionHolder.updateMetadata(_uiState.value.mediaKey, title, _uiState.value.isAudioOnly)
                 }
             }
         }
@@ -325,6 +345,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             engine.trackListFlow().collect { node ->
                 val tracks = MpvPlayerEngine.parseTrackList(node)
+                val hasVideo = tracks.any { it.type == "video" }
+                if (tracks.isNotEmpty() && !hasVideo) {
+                    bgController.onTrackClassification(hasVideoTrack = false)
+                    PlayerSessionHolder.updateAudioOnly(true)
+                    _uiState.update { it.copy(isAudioOnly = true) }
+                }
                 _uiState.update {
                     it.copy(
                         audioTracks = tracks.filter { t -> t.type == "audio" },
@@ -354,17 +380,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                                 engine.setSecondarySubTrack(it)
                                 _uiState.update { s -> s.copy(secondarySubTrackId = it) }
                             }
-                            if (pendingRestoreAudioDelayMs != 0L) {
-                                engine.setAudioDelayMs(pendingRestoreAudioDelayMs)
-                            }
-                            if (pendingRestoreSubDelayMs != 0L) {
-                                engine.setSubDelayMs(pendingRestoreSubDelayMs)
-                            }
-                            if (pendingRestoreSpeed != 1.0) {
-                                engine.setSpeed(pendingRestoreSpeed)
-                            }
+                            if (pendingRestoreAudioDelayMs != 0L) engine.setAudioDelayMs(pendingRestoreAudioDelayMs)
+                            if (pendingRestoreSubDelayMs != 0L) engine.setSubDelayMs(pendingRestoreSubDelayMs)
+                            if (pendingRestoreSpeed != 1.0) engine.setSpeed(pendingRestoreSpeed)
                         }
-                        // Check if an active Bluetooth profile overrides audio delay
                         val route = btMonitor.refreshNow()
                         _uiState.value.settings.bluetoothProfiles
                             .firstOrNull { it.deviceKey == route.deviceKey }
@@ -372,22 +391,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                                 engine.setAudioDelayMs(profile.delayMs)
                                 _uiState.update { s -> s.copy(audioDelayMs = profile.delayMs) }
                             }
-                        // Apply saved subtitle styling
                         val s = _uiState.value.settings
                         engine.applySubtitleStyle(s.subFontSize, s.subBorderSize, s.subPos, s.subCharset)
+
+                        // Run Adaptive Orientation Engine (Stage 1 instant + Stage 2 async)
+                        if (!_uiState.value.isAudioOnly && s.autoAdaptiveOrientation) {
+                            runAdaptiveOrientationPass()
+                        }
                     }
 
                     is MpvPlayerEvent.EndFile -> {
                         if (event.reason == MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_ERROR) {
-                            _uiState.update {
-                                it.copy(errorMessage = "Playback error (code ${event.error})")
-                            }
+                            _uiState.update { it.copy(errorMessage = "Playback error (code ${event.error})") }
                         } else if (_uiState.value.sleepAtEndOfVideo &&
                             event.reason == MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_EOF
                         ) {
                             engine.setPaused(true)
                             _uiState.update { it.copy(sleepAtEndOfVideo = false) }
-                            showToast("Sleep timer: paused at end of video")
+                            showToast("Sleep timer: paused at end of media")
                         }
                     }
 
@@ -399,13 +420,54 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         setPositionObservationActive(true)
     }
 
+    /**
+     * Stage 1 (<1 ms metadata pass) + Stage 2 (async RingBuffer black-bar cropdetect probe).
+     */
+    private fun runAdaptiveOrientationPass() {
+        val params = engine.getVideoParamsSnapshot() ?: return
+        val key = _uiState.value.mediaKey
+        val dur = _uiState.value.durationSec
+        val weights = _uiState.value.settings.adaptiveWeights
+
+        // Stage 1: Instant metadata orientation
+        if (!orientationEngine.isLockedByUserForSession) {
+            val stage1 = orientationEngine.evaluateStage1(params, dur, loadedFolderName, weights)
+            _uiState.update { it.copy(requestedOrientationDecision = stage1.decision) }
+        }
+
+        // Stage 2: Async active-frame black-bar pass on Dispatchers.Default
+        cropProbeJob?.cancel()
+        cropProbeJob = viewModelScope.launch(Dispatchers.Default) {
+            engine.enableCropDetectProbe()
+            try {
+                // Sample early frames over ~2.5s (skips black fade-ins at 00:00)
+                repeat(8) {
+                    delay(320L)
+                    if (orientationEngine.isLockedByUserForSession || _uiState.value.isAudioOnly) return@launch
+                    val crop = engine.readCropDetectSize()
+                    if (crop != null) {
+                        orientationEngine.pushActiveFrameSample(crop.first, crop.second, params.width, params.height)
+                    }
+                }
+                if (!orientationEngine.isLockedByUserForSession && !_uiState.value.isAudioOnly) {
+                    val stage2 = orientationEngine.evaluateStage2(key, params, dur, loadedFolderName, _uiState.value.settings.adaptiveWeights)
+                    if (stage2.decision != _uiState.value.requestedOrientationDecision) {
+                        _uiState.update { it.copy(requestedOrientationDecision = stage2.decision) }
+                    }
+                }
+            } finally {
+                engine.disableCropDetectProbe()
+            }
+        }
+    }
+
     private fun setPositionObservationActive(active: Boolean) {
         if (active) {
             if (positionObserverJob?.isActive == true) return
             positionObserverJob = viewModelScope.launch {
                 engine.positionFlow().filterNotNull().collect { pos ->
                     _positionSec.value = pos
-                    checkIntroSkipPrompt(pos)
+                    if (!_uiState.value.isAudioOnly) checkIntroSkipPrompt(pos)
                 }
             }
         } else {
@@ -438,8 +500,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun skipActiveChapterPrompt() {
         val current = _uiState.value.skipChapterPrompt ?: return
-        val chapters = _uiState.value.chapters
-        val next = chapters.firstOrNull { it.index > current.index }
+        val next = _uiState.value.chapters.firstOrNull { it.index > current.index }
         dismissedSkipChapterIndex = current.index
         _uiState.update { it.copy(skipChapterPrompt = null) }
         if (next != null) {
@@ -450,7 +511,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onSurfaceAvailable(surface: Surface, width: Int, height: Int) {
         activeSurface = surface
+        bgController.onReturnToForeground()
         PlayerSessionHolder.setBackgroundMode(false)
+        _uiState.update { it.copy(isManualBgPlayArmed = false) }
         engine.attachSurface(surface, width, height)
         if (_uiState.value.fps > 0.0) {
             engine.applyDisplayFrameRate(surface, _uiState.value.fps, _uiState.value.settings.autoMatchFrameRate)
@@ -464,26 +527,50 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun onSurfaceDestroyed() {
         activeSurface = null
         persistPlaybackState()
-        if (!PlayerSessionHolder.isBackgroundMode.value) {
+        if (!bgController.isBackgroundServiceActive) {
             engine.detachSurface()
         }
     }
 
-    fun enterBackgroundPlay() {
-        persistPlaybackState()
-        PlayerSessionHolder.setBackgroundMode(true)
-        AetherPlaybackService.startBackgroundPlay(app)
-        showToast("Background audio mode enabled")
+    /** Called when user returns to foreground PlayerScreen (resets manual BG arm flag!). */
+    fun onHostResume() {
+        if (bgController.isManualBgPlayArmed || PlayerSessionHolder.isBackgroundMode.value) {
+            bgController.onReturnToForeground()
+            PlayerSessionHolder.setBackgroundMode(false)
+            _uiState.update { it.copy(isManualBgPlayArmed = false) }
+        }
     }
 
-    fun onHostPause(isInPip: Boolean) {
-        if (isInPip) return
+    /** Explicit manual Background Play button in the HUD. */
+    fun enterManualBackgroundPlay() {
         persistPlaybackState()
-        val mode = _uiState.value.settings.backgroundPlayMode
-        if (mode == BackgroundPlayMode.ALWAYS && !_uiState.value.isPaused) {
-            enterBackgroundPlay()
-        } else if (!PlayerSessionHolder.isBackgroundMode.value) {
-            viewModelScope.launch { engine.setPaused(true) }
+        bgController.armManualBackgroundPlay()
+        PlayerSessionHolder.setBackgroundMode(true)
+        _uiState.update { it.copy(isManualBgPlayArmed = true) }
+        AetherPlaybackService.startBackgroundPlay(app)
+        showToast(if (_uiState.value.isAudioOnly) "Audio playing in background" else "Background audio enabled (video off)")
+    }
+
+    /** Strict lifecycle rule: video pauses unless manually armed; music auto-continues! */
+    fun onHostPause(isInPip: Boolean) {
+        persistPlaybackState()
+        val action = bgController.onHostPause(
+            isPlaying = !_uiState.value.isPaused,
+            isInPip = isInPip,
+            mode = _uiState.value.settings.backgroundPlayMode,
+        )
+        when (action) {
+            BackgroundExitAction.IGNORE_PIP -> Unit
+            BackgroundExitAction.CONTINUE_BACKGROUND_AUDIO -> {
+                PlayerSessionHolder.setBackgroundMode(true)
+                AetherPlaybackService.startBackgroundPlay(app)
+            }
+            BackgroundExitAction.PAUSE_AND_STOP_SERVICE -> {
+                viewModelScope.launch { engine.setPaused(true) }
+                PlayerSessionHolder.updatePlaying(false)
+                PlayerSessionHolder.setBackgroundMode(false)
+                AetherPlaybackService.stop(app)
+            }
         }
     }
 
@@ -499,17 +586,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         setPositionObservationActive(next)
         if (next) {
             _positionSec.value = engine.getPositionSeconds()
-            if (!_uiState.value.isPaused) scheduleAutoHide()
+            if (!_uiState.value.isPaused && !_uiState.value.isAudioOnly) scheduleAutoHide()
         } else {
             autoHideJob?.cancel()
         }
     }
 
     private fun scheduleAutoHide() {
+        if (_uiState.value.isAudioOnly) return
         autoHideJob?.cancel()
         autoHideJob = viewModelScope.launch {
             delay(4000L)
-            if (!_uiState.value.isPaused && _uiState.value.activeSheet == null) {
+            if (!_uiState.value.isPaused && _uiState.value.activeSheet == null && !_uiState.value.isAudioOnly) {
                 _uiState.update { it.copy(isHudVisible = false) }
                 setPositionObservationActive(false)
             }
@@ -560,7 +648,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(speed = clamped) }
         viewModelScope.launch {
             engine.setSpeed(clamped)
-            showToast("${formatSpeed(clamped)}")
+            showToast(String.format(java.util.Locale.US, "%.2gx", clamped))
         }
     }
 
@@ -603,13 +691,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val route = _uiState.value.activeAudioRoute
         val delay = _uiState.value.audioDelayMs
         viewModelScope.launch {
-            prefs.upsertBluetoothProfile(
-                BluetoothAudioProfile(
-                    deviceKey = route.deviceKey,
-                    deviceName = route.deviceName,
-                    delayMs = delay,
-                ),
-            )
+            prefs.upsertBluetoothProfile(BluetoothAudioProfile(route.deviceKey, route.deviceName, delay))
             showToast("Saved ${formatDelay(delay)} for ${route.deviceName}")
         }
     }
@@ -622,17 +704,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectAudioTrack(trackId: Int?) {
-        viewModelScope.launch {
-            engine.setAudioTrack(trackId)
-            closeSheet()
-        }
+        viewModelScope.launch { engine.setAudioTrack(trackId); closeSheet() }
     }
 
     fun selectSubTrack(trackId: Int?) {
-        viewModelScope.launch {
-            engine.setSubTrack(trackId)
-            closeSheet()
-        }
+        viewModelScope.launch { engine.setSubTrack(trackId); closeSheet() }
     }
 
     fun selectSecondarySubTrack(trackId: Int?) {
@@ -644,10 +720,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun addExternalSubtitle(uriString: String) {
-        viewModelScope.launch {
-            engine.addExternalSubtitle(uriString)
-            showToast("External subtitle loaded")
-        }
+        viewModelScope.launch { engine.addExternalSubtitle(uriString); showToast("External subtitle loaded") }
     }
 
     fun updateAudioEq(eq: AudioEqState) {
@@ -661,11 +734,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleVideoQualityMode() {
-        val next = if (_uiState.value.qualityMode == VideoQualityMode.QUALITY) {
-            VideoQualityMode.BATTERY_SAVER
-        } else {
-            VideoQualityMode.QUALITY
-        }
+        val next = if (_uiState.value.qualityMode == VideoQualityMode.QUALITY) VideoQualityMode.BATTERY_SAVER else VideoQualityMode.QUALITY
         _uiState.update { it.copy(qualityMode = next) }
         viewModelScope.launch {
             prefs.setVideoQualityMode(next)
@@ -730,10 +799,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun setSleepTimerMinutes(minutes: Int?) {
         sleepTimerJob?.cancel()
         _uiState.update { it.copy(sleepTimerMinutesLeft = minutes, sleepAtEndOfVideo = false) }
-        if (minutes == null) {
-            showToast("Sleep timer off")
-            return
-        }
+        if (minutes == null) { showToast("Sleep timer off"); return }
         showToast("Sleep timer set for ${minutes}m")
         sleepTimerJob = viewModelScope.launch {
             var remaining = minutes
@@ -751,28 +817,51 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         sleepTimerJob?.cancel()
         val next = !_uiState.value.sleepAtEndOfVideo
         _uiState.update { it.copy(sleepAtEndOfVideo = next, sleepTimerMinutesLeft = null) }
-        showToast(if (next) "Will pause at end of video" else "Sleep timer off")
+        showToast(if (next) "Will pause at end of media" else "Sleep timer off")
     }
 
     fun cycleAspectMode() {
         val next = _uiState.value.aspectMode.next()
         _uiState.update { it.copy(aspectMode = next) }
-        viewModelScope.launch {
-            engine.applyAspectMode(next)
-            showToast("Aspect: ${next.label}")
-            scheduleAutoHide()
-        }
+        viewModelScope.launch { engine.applyAspectMode(next); showToast("Aspect: ${next.label}"); scheduleAutoHide() }
     }
 
     fun setScreenLockMode(mode: ScreenLockMode) {
-        _uiState.update { it.copy(screenLockMode = mode, isHudVisible = mode == ScreenLockMode.NONE, activeSheet = null) }
-        if (mode != ScreenLockMode.NONE) {
-            showToast(if (mode == ScreenLockMode.KIDS) "Kids Lock enabled" else "Screen locked")
+        if (mode != ScreenLockMode.NONE) orientationEngine.lockForSession()
+        _uiState.update {
+            it.copy(
+                screenLockMode = mode,
+                isHudVisible = mode == ScreenLockMode.NONE,
+                isOrientationManuallyLocked = mode != ScreenLockMode.NONE || it.isOrientationManuallyLocked,
+                activeSheet = null,
+            )
         }
+        if (mode != ScreenLockMode.NONE) showToast(if (mode == ScreenLockMode.KIDS) "Kids Lock enabled" else "Screen locked")
     }
 
+    /**
+     * Manual orientation toggle: locks orientation for this video session AND
+     * performs online perceptron adaptation if tapped within the first 10 seconds!
+     */
     fun toggleOrientation() {
-        _uiState.update { it.copy(isLandscapeForced = !it.isLandscapeForced) }
+        val next = if (_uiState.value.requestedOrientationDecision == OrientationDecision.LANDSCAPE) {
+            OrientationDecision.PORTRAIT
+        } else {
+            OrientationDecision.LANDSCAPE
+        }
+        val shouldAdapt = orientationEngine.canAdaptFromManualRotate()
+        val lastFeatures = orientationEngine.lastFeatures
+        orientationEngine.lockForSession()
+
+        _uiState.update {
+            it.copy(requestedOrientationDecision = next, isOrientationManuallyLocked = true)
+        }
+        if (shouldAdapt && lastFeatures != null) {
+            viewModelScope.launch {
+                val updated = orientationEngine.adaptWeights(_uiState.value.settings.adaptiveWeights, lastFeatures, next)
+                prefs.saveAdaptiveWeights(updated)
+            }
+        }
         scheduleAutoHide()
     }
 
@@ -783,7 +872,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun closeSheet() {
         _uiState.update { it.copy(activeSheet = null) }
-        if (!_uiState.value.isPaused) scheduleAutoHide()
+        if (!_uiState.value.isPaused && !_uiState.value.isAudioOnly) scheduleAutoHide()
     }
 
     fun showToast(message: String) {
@@ -791,9 +880,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(toastMessage = message) }
         toastJob = viewModelScope.launch {
             delay(2000L)
-            if (_uiState.value.toastMessage == message) {
-                _uiState.update { it.copy(toastMessage = null) }
-            }
+            if (_uiState.value.toastMessage == message) _uiState.update { it.copy(toastMessage = null) }
         }
     }
 
@@ -810,35 +897,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val speed = engine.getSpeed()
 
         appScope.launch {
-            repo.savePlaybackState(
-                mediaKey = key,
-                positionMs = posMs,
-                durationMs = durMs,
-                audioTrackId = aid,
-                subTrackId = sid,
-                audioDelayMs = audioDelayMs,
-                subDelayMs = subDelayMs,
-                aspectMode = aspect,
-                speed = speed,
-            )
+            repo.savePlaybackState(key, posMs, durMs, aid, sid, audioDelayMs, subDelayMs, aspect, speed)
         }
     }
 
     override fun onCleared() {
         btMonitor.stop()
+        cropProbeJob?.cancel()
         sleepTimerJob?.cancel()
         autoHideJob?.cancel()
         positionObserverJob?.cancel()
         skipPromptDismissJob?.cancel()
         toastJob?.cancel()
         persistPlaybackState()
-        // Only destroy mpv when NOT actively continuing in Zero-Video Background Play!
-        if (!PlayerSessionHolder.isBackgroundMode.value) {
+        if (!bgController.isBackgroundServiceActive) {
             PlayerSessionHolder.releaseEngine()
         }
         super.onCleared()
     }
 
     private fun formatDelay(ms: Long): String = if (ms >= 0L) "+${ms}ms" else "${ms}ms"
-    private fun formatSpeed(speed: Double): String = String.format(java.util.Locale.US, "%.2gx", speed)
 }

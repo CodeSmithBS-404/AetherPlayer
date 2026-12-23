@@ -3,6 +3,7 @@ package com.aether.player.ui.library
 import android.Manifest
 import android.content.pm.PackageManager
 import android.database.ContentObserver
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -31,8 +32,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -42,9 +48,11 @@ import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -79,11 +87,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.bitmapConfig
 import coil3.request.crossfade
 import coil3.video.videoFrameMillis
 import com.aether.player.core.model.FolderGroup
-import com.aether.player.core.model.LibrarySort
+import com.aether.player.core.model.GlobalSortConfig
+import com.aether.player.core.model.GlobalSortField
 import com.aether.player.core.model.SeriesGroup
+import com.aether.player.core.model.SortDirection
 import com.aether.player.core.model.VideoItem
 import com.aether.player.ui.network.NetworkScreen
 import com.aether.player.ui.theme.OledBlack
@@ -106,19 +117,24 @@ fun LibraryScreen(
 
     var bottomTab by rememberSaveable { mutableStateOf(BottomNavTab.LIBRARY) }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var showSortSheet by remember { mutableStateOf(false) }
 
     val requiredPermissions = remember {
         when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
                 Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_AUDIO,
                 Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
             )
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(Manifest.permission.READ_MEDIA_VIDEO)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_AUDIO,
+            )
             else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
     }
 
-    fun checkHasVideoPermission(): Boolean {
+    fun checkHasMediaPermission(): Boolean {
         val fullVideo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
         } else {
@@ -130,11 +146,11 @@ fun LibraryScreen(
         return fullVideo || partialVideo
     }
 
-    var hasPermission by remember { mutableStateOf(checkHasVideoPermission()) }
+    var hasPermission by remember { mutableStateOf(checkHasMediaPermission()) }
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) {
-        hasPermission = checkHasVideoPermission()
+        hasPermission = checkHasMediaPermission()
         if (hasPermission) viewModel.refreshLibrary()
     }
 
@@ -142,7 +158,6 @@ fun LibraryScreen(
         if (hasPermission) viewModel.refreshLibrary()
     }
 
-    // Foreground-only MediaStore observer (zero idle background drain)
     DisposableEffect(lifecycleOwner, hasPermission) {
         if (!hasPermission) return@DisposableEffect onDispose {}
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -154,9 +169,10 @@ fun LibraryScreen(
                 Lifecycle.Event.ON_START -> {
                     if (!registered) {
                         context.contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer)
+                        context.contentResolver.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, observer)
                         registered = true
                     }
-                    hasPermission = checkHasVideoPermission()
+                    hasPermission = checkHasMediaPermission()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     if (registered) {
@@ -200,6 +216,13 @@ fun LibraryScreen(
                     colors = itemColors,
                 )
                 NavigationBarItem(
+                    selected = bottomTab == BottomNavTab.MUSIC,
+                    onClick = { bottomTab = BottomNavTab.MUSIC },
+                    icon = { Icon(Icons.Rounded.LibraryMusic, "Music") },
+                    label = { Text("Music") },
+                    colors = itemColors,
+                )
+                NavigationBarItem(
                     selected = bottomTab == BottomNavTab.NETWORK,
                     onClick = { bottomTab = BottomNavTab.NETWORK },
                     icon = { Icon(Icons.Rounded.Lan, "Network") },
@@ -225,6 +248,25 @@ fun LibraryScreen(
             when (bottomTab) {
                 BottomNavTab.NETWORK -> NetworkScreen(onPlayStream = onPlayStream)
                 BottomNavTab.VAULT -> VaultScreen(onPlayVaultVideo = { uri, title -> onPlayStream(uri, title) })
+                BottomNavTab.MUSIC -> {
+                    if (!hasPermission) {
+                        PermissionRequestPane(onGrantClick = { permissionLauncher.launch(requiredPermissions) })
+                    } else {
+                        MusicContentPane(
+                            state = state,
+                            searchExpanded = searchExpanded,
+                            onToggleSearch = {
+                                searchExpanded = !searchExpanded
+                                if (!searchExpanded) viewModel.onSearchQueryChange("")
+                            },
+                            onSearchChange = viewModel::onSearchQueryChange,
+                            onOpenGlobalSort = { showSortSheet = true },
+                            onRefresh = viewModel::refreshLibrary,
+                            onOpenSettings = onOpenSettings,
+                            onPlayTrack = onPlayVideo,
+                        )
+                    }
+                }
                 BottomNavTab.LIBRARY -> {
                     if (!hasPermission) {
                         PermissionRequestPane(onGrantClick = { permissionLauncher.launch(requiredPermissions) })
@@ -238,7 +280,7 @@ fun LibraryScreen(
                             },
                             onSearchChange = viewModel::onSearchQueryChange,
                             onTabSelected = viewModel::onTabSelected,
-                            onSortSelected = viewModel::setSort,
+                            onOpenGlobalSort = { showSortSheet = true },
                             onRefresh = viewModel::refreshLibrary,
                             onOpenFolder = viewModel::openFolder,
                             onOpenSeries = viewModel::openSeries,
@@ -251,6 +293,15 @@ fun LibraryScreen(
             }
         }
     }
+
+    if (showSortSheet) {
+        GlobalSortSheet(
+            config = state.globalSort,
+            onSelectField = { field -> viewModel.setGlobalSort(field, state.globalSort.direction) },
+            onSelectDirection = { dir -> viewModel.setGlobalSort(state.globalSort.field, dir) },
+            onDismiss = { showSortSheet = false },
+        )
+    }
 }
 
 @Composable
@@ -260,7 +311,7 @@ private fun LibraryContentPane(
     onToggleSearch: () -> Unit,
     onSearchChange: (String) -> Unit,
     onTabSelected: (LibraryTab) -> Unit,
-    onSortSelected: (LibrarySort) -> Unit,
+    onOpenGlobalSort: () -> Unit,
     onRefresh: () -> Unit,
     onOpenFolder: (FolderGroup) -> Unit,
     onOpenSeries: (SeriesGroup) -> Unit,
@@ -271,58 +322,25 @@ private fun LibraryContentPane(
     val subViewTitle = state.selectedFolderName ?: state.selectedSeriesName
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (subViewTitle != null) {
-                IconButton(onClick = onCloseSubView) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onBackground)
-                }
-                Spacer(Modifier.width(4.dp))
-                Text(subViewTitle, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            } else {
-                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Aether", style = MaterialTheme.typography.headlineSmall.copy(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.ExtraBold))
-                    Text("Player", style = MaterialTheme.typography.headlineSmall)
-                }
-            }
-            if (state.isRefreshing) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(8.dp))
-            } else {
-                IconButton(onClick = onRefresh) {
-                    Icon(Icons.Rounded.Refresh, "Refresh", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            IconButton(onClick = onToggleSearch) {
-                Icon(if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search, "Search", tint = MaterialTheme.colorScheme.onBackground)
-            }
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Rounded.Settings, "Settings", tint = MaterialTheme.colorScheme.onBackground)
-            }
-        }
+        TopMediaBar(
+            titlePrefix = if (subViewTitle == null) "Aether" else null,
+            titleText = subViewTitle ?: "Player",
+            showBack = subViewTitle != null,
+            sortConfig = state.globalSort,
+            isRefreshing = state.isRefreshing,
+            searchExpanded = searchExpanded,
+            onBack = onCloseSubView,
+            onOpenGlobalSort = onOpenGlobalSort,
+            onRefresh = onRefresh,
+            onToggleSearch = onToggleSearch,
+            onOpenSettings = onOpenSettings,
+        )
 
         if (searchExpanded) {
-            OutlinedTextField(
-                value = state.searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = { Text("Instant FTS search titles or folders…") },
-                singleLine = true,
-                leadingIcon = { Icon(Icons.Rounded.Search, null) },
-                trailingIcon = {
-                    if (state.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) { Icon(Icons.Rounded.Close, "Clear") }
-                    }
-                },
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = OledSurfaceContainer,
-                    unfocusedContainerColor = OledSurfaceContainer,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = OledBorder,
-                ),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 10.dp),
+            SearchFieldBar(
+                query = state.searchQuery,
+                placeholder = "Instant Trie search titles or folders…",
+                onSearchChange = onSearchChange,
             )
         }
 
@@ -332,13 +350,14 @@ private fun LibraryContentPane(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (subViewTitle == null && state.searchQuery.isBlank() && state.continueWatching.isNotEmpty()) {
-                item(key = "continue_header") {
+                item(key = "continue_header", contentType = "header") {
                     Text("Continue Watching", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                 }
-                item(key = "continue_carousel") {
+                item(key = "continue_carousel", contentType = "carousel") {
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(state.continueWatching, key = { "cw_${it.mediaKey}" }) { video ->
-                            ContinueWatchingCard(video = video, onClick = { onPlayVideo(video) })
+                        items(state.continueWatching, key = { "cw_${it.mediaKey}" }, contentType = { "cw_card" }) { video ->
+                            val click = remember(video.mediaKey) { { onPlayVideo(video) } }
+                            ContinueWatchingCard(video = video, onClick = click)
                         }
                     }
                     Spacer(Modifier.height(4.dp))
@@ -346,9 +365,9 @@ private fun LibraryContentPane(
             }
 
             if (subViewTitle == null) {
-                item(key = "filter_chips") {
+                item(key = "tab_chips", contentType = "chips") {
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(LibraryTab.entries) { tab ->
+                        items(LibraryTab.entries, key = { it.name }, contentType = { "chip" }) { tab ->
                             val selected = state.activeTab == tab && state.searchQuery.isBlank()
                             FilterChip(
                                 selected = selected,
@@ -362,17 +381,6 @@ private fun LibraryContentPane(
                                 border = FilterChipDefaults.filterChipBorder(true, selected, OledBorder, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
                             )
                         }
-                        item { Spacer(Modifier.width(4.dp)) }
-                        items(LibrarySort.entries) { sort ->
-                            val selected = state.sort == sort
-                            FilterChip(
-                                selected = selected,
-                                onClick = { onSortSelected(sort) },
-                                label = { Text(sort.label) },
-                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0x22FFFFFF), selectedLabelColor = Color.White, containerColor = OledSurfaceContainer),
-                                border = FilterChipDefaults.filterChipBorder(true, selected, OledBorder, Color(0x44FFFFFF)),
-                            )
-                        }
                     }
                 }
             }
@@ -383,25 +391,31 @@ private fun LibraryContentPane(
             when {
                 showFolders -> {
                     if (state.folders.isEmpty()) {
-                        item { EmptyLibraryMessage(if (state.isRefreshing) "Scanning local videos…" else "No local videos found on this device.") }
+                        item(key = "empty_folders", contentType = "empty") {
+                            EmptyLibraryMessage(if (state.isRefreshing) "Scanning local media…" else "No local videos found.")
+                        }
                     } else {
-                        items(state.folders, key = { "folder_${it.folderPath}" }) { folder ->
-                            FolderListItem(folder = folder, onClick = { onOpenFolder(folder) }, modifier = Modifier.padding(horizontal = 16.dp))
+                        items(state.folders, key = { "folder_${it.folderPath}" }, contentType = { "folder" }) { folder ->
+                            val click = remember(folder.folderPath) { { onOpenFolder(folder) } }
+                            FolderListItem(folder = folder, onClick = click, modifier = Modifier.padding(horizontal = 16.dp))
                         }
                     }
                 }
                 showSeries -> {
                     if (state.series.isEmpty()) {
-                        item { EmptyLibraryMessage("No TV series detected yet. Files matching S01E02, 1x02, or Episode 04 auto-group here.") }
+                        item(key = "empty_series", contentType = "empty") {
+                            EmptyLibraryMessage("No TV series detected yet. Files matching S01E02, 1x02, or Episode 04 auto-group here.")
+                        }
                     } else {
-                        items(state.series, key = { "series_${it.seriesName}" }) { series ->
-                            SeriesListItem(series = series, onClick = { onOpenSeries(series) }, modifier = Modifier.padding(horizontal = 16.dp))
+                        items(state.series, key = { "series_${it.seriesName}" }, contentType = { "series" }) { series ->
+                            val click = remember(series.seriesName) { { onOpenSeries(series) } }
+                            SeriesListItem(series = series, onClick = click, modifier = Modifier.padding(horizontal = 16.dp))
                         }
                     }
                 }
                 else -> {
                     if (state.videos.isEmpty()) {
-                        item {
+                        item(key = "empty_videos", contentType = "empty") {
                             EmptyLibraryMessage(
                                 if (state.searchQuery.isNotBlank()) "No videos match \"${state.searchQuery}\""
                                 else if (state.isRefreshing) "Scanning local videos…"
@@ -409,9 +423,216 @@ private fun LibraryContentPane(
                             )
                         }
                     } else {
-                        items(state.videos, key = { "vid_${it.mediaKey}" }) { video ->
-                            VideoListItem(video = video, onClick = { onPlayVideo(video) }, modifier = Modifier.padding(horizontal = 16.dp))
+                        items(state.videos, key = { "vid_${it.mediaKey}" }, contentType = { "video" }) { video ->
+                            val click = remember(video.mediaKey) { { onPlayVideo(video) } }
+                            VideoListItem(video = video, onClick = click, modifier = Modifier.padding(horizontal = 16.dp))
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MusicContentPane(
+    state: LibraryUiState,
+    searchExpanded: Boolean,
+    onToggleSearch: () -> Unit,
+    onSearchChange: (String) -> Unit,
+    onOpenGlobalSort: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onPlayTrack: (VideoItem) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        TopMediaBar(
+            titlePrefix = null,
+            titleText = "Music",
+            showBack = false,
+            sortConfig = state.globalSort,
+            isRefreshing = state.isRefreshing,
+            searchExpanded = searchExpanded,
+            onBack = {},
+            onOpenGlobalSort = onOpenGlobalSort,
+            onRefresh = onRefresh,
+            onToggleSearch = onToggleSearch,
+            onOpenSettings = onOpenSettings,
+        )
+
+        if (searchExpanded) {
+            SearchFieldBar(
+                query = state.searchQuery,
+                placeholder = "Instant Trie search songs or artists…",
+                onSearchChange = onSearchChange,
+            )
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (state.musicTracks.isEmpty()) {
+                item(key = "empty_music", contentType = "empty") {
+                    EmptyLibraryMessage(
+                        if (state.searchQuery.isNotBlank()) "No music matches \"${state.searchQuery}\""
+                        else "No music files found. Audio tracks (.mp3, .flac, .m4a, .opus, .wav) auto-continue in the background when you switch apps.",
+                    )
+                }
+            } else {
+                items(state.musicTracks, key = { "mus_${it.mediaKey}" }, contentType = { "music" }) { track ->
+                    val click = remember(track.mediaKey) { { onPlayTrack(track) } }
+                    MusicListItem(track = track, onClick = click)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopMediaBar(
+    titlePrefix: String?,
+    titleText: String,
+    showBack: Boolean,
+    sortConfig: GlobalSortConfig,
+    isRefreshing: Boolean,
+    searchExpanded: Boolean,
+    onBack: () -> Unit,
+    onOpenGlobalSort: () -> Unit,
+    onRefresh: () -> Unit,
+    onToggleSearch: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (showBack) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onBackground)
+            }
+        }
+        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (titlePrefix != null) {
+                Text(titlePrefix, style = MaterialTheme.typography.headlineSmall.copy(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.ExtraBold))
+            }
+            Text(titleText, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+
+        // Prominent Global Sort Chip
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(OledSurfaceContainer)
+                .border(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(50))
+                .clickable(onClick = onOpenGlobalSort)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(Icons.AutoMirrored.Rounded.Sort, "Global Sort", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+            Text(sortConfig.chipLabel, style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary), maxLines = 1)
+        }
+
+        if (isRefreshing) {
+            CircularProgressIndicator(modifier = Modifier.padding(horizontal = 10.dp).size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+        } else {
+            IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
+                Icon(Icons.Rounded.Refresh, "Refresh", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            }
+        }
+        IconButton(onClick = onToggleSearch, modifier = Modifier.size(38.dp)) {
+            Icon(if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search, "Search", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(20.dp))
+        }
+        IconButton(onClick = onOpenSettings, modifier = Modifier.size(38.dp)) {
+            Icon(Icons.Rounded.Settings, "Settings", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun SearchFieldBar(
+    query: String,
+    placeholder: String,
+    onSearchChange: (String) -> Unit,
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onSearchChange,
+        placeholder = { Text(placeholder) },
+        singleLine = true,
+        leadingIcon = { Icon(Icons.Rounded.Search, null) },
+        trailingIcon = {
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { onSearchChange("") }) { Icon(Icons.Rounded.Close, "Clear") }
+            }
+        },
+        shape = RoundedCornerShape(14.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = OledSurfaceContainer,
+            unfocusedContainerColor = OledSurfaceContainer,
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
+            unfocusedBorderColor = OledBorder,
+        ),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 10.dp),
+    )
+}
+
+@Composable
+private fun GlobalSortSheet(
+    config: GlobalSortConfig,
+    onSelectField: (GlobalSortField) -> Unit,
+    onSelectDirection: (SortDirection) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = OledSurfaceContainer) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Global Sort Order", style = MaterialTheme.typography.titleLarge)
+            Text("Applies instantly to Folders, All Videos, Music, and Search.", style = MaterialTheme.typography.bodyMedium)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                FilterChip(
+                    selected = config.direction == SortDirection.ASC,
+                    onClick = { onSelectDirection(SortDirection.ASC) },
+                    leadingIcon = { Icon(Icons.Rounded.ArrowUpward, null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Ascending") },
+                    modifier = Modifier.weight(1f),
+                )
+                FilterChip(
+                    selected = config.direction == SortDirection.DESC,
+                    onClick = { onSelectDirection(SortDirection.DESC) },
+                    leadingIcon = { Icon(Icons.Rounded.ArrowDownward, null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Descending") },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            HorizontalDivider(color = OledBorder)
+
+            GlobalSortField.entries.forEach { field ->
+                val selected = config.field == field
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelectField(field); onDismiss() }
+                        .padding(horizontal = 10.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = field.label,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (selected) {
+                        Icon(Icons.Rounded.Check, "Selected", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -426,6 +647,17 @@ private fun SeriesListItem(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val request = remember(series.previewUri) {
+        series.previewUri?.let { uri ->
+            ImageRequest.Builder(context)
+                .data(uri)
+                .size(160, 160)
+                .bitmapConfig(Bitmap.Config.RGB_565)
+                .crossfade(false)
+                .videoFrameMillis(2000L)
+                .build()
+        }
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -436,17 +668,9 @@ private fun SeriesListItem(
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(OledSurfaceHigh),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (series.previewUri != null) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context).data(series.previewUri).videoFrameMillis(2000L).crossfade(true).build(),
-                    contentDescription = series.seriesName,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
+        Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(OledSurfaceHigh), contentAlignment = Alignment.Center) {
+            if (request != null) {
+                AsyncImage(model = request, contentDescription = series.seriesName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 Box(Modifier.fillMaxSize().background(Color(0x66000000)))
             }
             Icon(Icons.Rounded.Tv, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
@@ -455,8 +679,7 @@ private fun SeriesListItem(
         Column(modifier = Modifier.weight(1f)) {
             Text(series.seriesName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(3.dp))
-            val seasonLabel = if (series.seasons.size == 1) "1 season" else "${series.seasons.size} seasons"
-            Text("$seasonLabel · ${series.totalEpisodes} episodes", style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp))
+            Text(series.subtitleLabel, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp))
         }
     }
 }

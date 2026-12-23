@@ -8,15 +8,18 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.aether.player.core.model.AdaptiveOrientationWeights
 import com.aether.player.core.model.AppSettings
 import com.aether.player.core.model.AudioOutputMode
 import com.aether.player.core.model.BackgroundPlayMode
 import com.aether.player.core.model.BluetoothAudioProfile
+import com.aether.player.core.model.GlobalSortConfig
+import com.aether.player.core.model.GlobalSortField
 import com.aether.player.core.model.HwDecMode
-import com.aether.player.core.model.LibrarySort
 import com.aether.player.core.model.NetworkProtocol
 import com.aether.player.core.model.NetworkServer
 import com.aether.player.core.model.OledAccent
+import com.aether.player.core.model.SortDirection
 import com.aether.player.core.model.VideoQualityMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -28,8 +31,10 @@ private val Context.aetherDataStore by preferencesDataStore(name = "aether_prefe
 class UserPreferences(private val context: Context) {
 
     val settings: Flow<AppSettings> = context.aetherDataStore.data.map { prefs ->
+        val sortField = enumOrDefault(prefs[KEY_GLOBAL_SORT_FIELD], GlobalSortField.DATE_MODIFIED)
+        val sortDir = enumOrDefault(prefs[KEY_GLOBAL_SORT_DIR], SortDirection.DESC)
         AppSettings(
-            librarySort = enumOrDefault(prefs[KEY_LIBRARY_SORT], LibrarySort.DATE_DESC),
+            globalSort = GlobalSortConfig(field = sortField, direction = sortDir),
             backgroundPlayMode = enumOrDefault(prefs[KEY_BG_MODE], BackgroundPlayMode.ALWAYS),
             idleStopMinutes = prefs[KEY_IDLE_STOP_MIN] ?: 3,
             gesturesEnabled = prefs[KEY_GESTURES_ENABLED] ?: true,
@@ -37,6 +42,7 @@ class UserPreferences(private val context: Context) {
             holdSpeed = prefs[KEY_HOLD_SPEED] ?: 2.0,
             volumeBoostEnabled = prefs[KEY_VOLUME_BOOST] ?: true,
             autoMatchFrameRate = prefs[KEY_MATCH_FPS] ?: true,
+            autoAdaptiveOrientation = prefs[KEY_ADAPTIVE_ORIENT] ?: true,
             videoQualityMode = enumOrDefault(prefs[KEY_QUALITY_MODE], VideoQualityMode.BATTERY_SAVER),
             debandEnabled = prefs[KEY_DEBAND] ?: false,
             hwdecMode = enumOrDefault(prefs[KEY_HWDEC_MODE], HwDecMode.HW_PLUS),
@@ -51,14 +57,19 @@ class UserPreferences(private val context: Context) {
             subBorderSize = prefs[KEY_SUB_BORDER_SIZE] ?: 2.5f,
             subPos = prefs[KEY_SUB_POS] ?: 95,
             subCharset = prefs[KEY_SUB_CHARSET] ?: "auto",
+            adaptiveWeights = parseAdaptiveWeights(prefs[KEY_ADAPTIVE_WEIGHTS]),
             bluetoothProfiles = parseBluetoothProfiles(prefs[KEY_BT_PROFILES]),
             networkServers = parseNetworkServers(prefs[KEY_NETWORK_SERVERS]),
         )
     }
 
-    val librarySort: Flow<LibrarySort> = settings.map { it.librarySort }
+    val globalSort: Flow<GlobalSortConfig> = settings.map { it.globalSort }
 
-    suspend fun setLibrarySort(sort: LibrarySort) = edit { it[KEY_LIBRARY_SORT] = sort.name }
+    suspend fun setGlobalSort(config: GlobalSortConfig) = edit {
+        it[KEY_GLOBAL_SORT_FIELD] = config.field.name
+        it[KEY_GLOBAL_SORT_DIR] = config.direction.name
+    }
+
     suspend fun setBackgroundPlayMode(mode: BackgroundPlayMode) = edit { it[KEY_BG_MODE] = mode.name }
     suspend fun setIdleStopMinutes(minutes: Int) = edit { it[KEY_IDLE_STOP_MIN] = minutes }
     suspend fun setGesturesEnabled(enabled: Boolean) = edit { it[KEY_GESTURES_ENABLED] = enabled }
@@ -66,6 +77,7 @@ class UserPreferences(private val context: Context) {
     suspend fun setHoldSpeed(speed: Double) = edit { it[KEY_HOLD_SPEED] = speed }
     suspend fun setVolumeBoostEnabled(enabled: Boolean) = edit { it[KEY_VOLUME_BOOST] = enabled }
     suspend fun setAutoMatchFrameRate(enabled: Boolean) = edit { it[KEY_MATCH_FPS] = enabled }
+    suspend fun setAutoAdaptiveOrientation(enabled: Boolean) = edit { it[KEY_ADAPTIVE_ORIENT] = enabled }
     suspend fun setVideoQualityMode(mode: VideoQualityMode) = edit { it[KEY_QUALITY_MODE] = mode.name }
     suspend fun setDebandEnabled(enabled: Boolean) = edit { it[KEY_DEBAND] = enabled }
     suspend fun setHwDecMode(mode: HwDecMode) = edit { it[KEY_HWDEC_MODE] = mode.name }
@@ -77,6 +89,18 @@ class UserPreferences(private val context: Context) {
     suspend fun setSubBorderSize(size: Float) = edit { it[KEY_SUB_BORDER_SIZE] = size }
     suspend fun setSubPos(pos: Int) = edit { it[KEY_SUB_POS] = pos }
     suspend fun setSubCharset(charset: String) = edit { it[KEY_SUB_CHARSET] = charset }
+
+    suspend fun saveAdaptiveWeights(weights: AdaptiveOrientationWeights) = edit {
+        val obj = JSONObject()
+            .put("we", weights.wEffectiveAspect.toDouble())
+            .put("wa", weights.wActiveAspect.toDouble())
+            .put("wb", weights.wBlackBarRatio.toDouble())
+            .put("wd", weights.wDurationNorm.toDouble())
+            .put("wf", weights.wFolderPortraitHint.toDouble())
+            .put("b", weights.bias.toDouble())
+            .put("buckets", weights.bucketBiasJson)
+        it[KEY_ADAPTIVE_WEIGHTS] = obj.toString()
+    }
 
     suspend fun setCustomShader(path: String?, name: String?, enabled: Boolean) = edit {
         if (path == null) {
@@ -125,6 +149,22 @@ class UserPreferences(private val context: Context) {
     private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T =
         enumValues<T>().firstOrNull { it.name == raw } ?: default
 
+    private fun parseAdaptiveWeights(raw: String?): AdaptiveOrientationWeights {
+        if (raw.isNullOrBlank()) return AdaptiveOrientationWeights()
+        return runCatching {
+            val obj = JSONObject(raw)
+            AdaptiveOrientationWeights(
+                wEffectiveAspect = obj.optDouble("we", 2.6).toFloat(),
+                wActiveAspect = obj.optDouble("wa", 3.2).toFloat(),
+                wBlackBarRatio = obj.optDouble("wb", 0.0).toFloat(),
+                wDurationNorm = obj.optDouble("wd", 0.45).toFloat(),
+                wFolderPortraitHint = obj.optDouble("wf", -1.2).toFloat(),
+                bias = obj.optDouble("b", -5.6).toFloat(),
+                bucketBiasJson = obj.optString("buckets", "{}"),
+            )
+        }.getOrDefault(AdaptiveOrientationWeights())
+    }
+
     private fun parseBluetoothProfiles(raw: String?): List<BluetoothAudioProfile> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching {
@@ -143,12 +183,7 @@ class UserPreferences(private val context: Context) {
     private fun serializeBluetoothProfiles(profiles: List<BluetoothAudioProfile>): String {
         val arr = JSONArray()
         profiles.forEach { p ->
-            arr.put(
-                JSONObject()
-                    .put("k", p.deviceKey)
-                    .put("n", p.deviceName)
-                    .put("d", p.delayMs),
-            )
+            arr.put(JSONObject().put("k", p.deviceKey).put("n", p.deviceName).put("d", p.delayMs))
         }
         return arr.toString()
     }
@@ -192,7 +227,8 @@ class UserPreferences(private val context: Context) {
     }
 
     private companion object {
-        val KEY_LIBRARY_SORT = stringPreferencesKey("library_sort")
+        val KEY_GLOBAL_SORT_FIELD = stringPreferencesKey("global_sort_field")
+        val KEY_GLOBAL_SORT_DIR = stringPreferencesKey("global_sort_dir")
         val KEY_BG_MODE = stringPreferencesKey("bg_play_mode")
         val KEY_IDLE_STOP_MIN = intPreferencesKey("idle_stop_min")
         val KEY_GESTURES_ENABLED = booleanPreferencesKey("gestures_enabled")
@@ -200,6 +236,8 @@ class UserPreferences(private val context: Context) {
         val KEY_HOLD_SPEED = doublePreferencesKey("hold_speed")
         val KEY_VOLUME_BOOST = booleanPreferencesKey("volume_boost")
         val KEY_MATCH_FPS = booleanPreferencesKey("match_fps")
+        val KEY_ADAPTIVE_ORIENT = booleanPreferencesKey("adaptive_orient")
+        val KEY_ADAPTIVE_WEIGHTS = stringPreferencesKey("adaptive_orient_weights")
         val KEY_QUALITY_MODE = stringPreferencesKey("quality_mode")
         val KEY_DEBAND = booleanPreferencesKey("deband")
         val KEY_HWDEC_MODE = stringPreferencesKey("hwdec_mode")

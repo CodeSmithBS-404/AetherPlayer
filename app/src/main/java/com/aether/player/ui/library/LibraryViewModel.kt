@@ -4,21 +4,23 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aether.player.AetherApplication
+import com.aether.player.core.dsa.GlobalMediaSorter
+import com.aether.player.core.dsa.LibraryGraphIndex
+import com.aether.player.core.dsa.MediaSearchTrie
+import com.aether.player.core.dsa.TopKMediaHeap
 import com.aether.player.core.model.FolderGroup
-import com.aether.player.core.model.LibrarySort
+import com.aether.player.core.model.GlobalSortConfig
+import com.aether.player.core.model.GlobalSortField
 import com.aether.player.core.model.SeriesGroup
+import com.aether.player.core.model.SortDirection
 import com.aether.player.core.model.VideoItem
-import com.aether.player.core.util.SeriesParser
-import com.aether.player.data.repository.VideoRepository
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -30,12 +32,14 @@ enum class LibraryTab(val label: String) {
 
 enum class BottomNavTab {
     LIBRARY,
+    MUSIC,
     NETWORK,
     VAULT,
 }
 
 data class LibraryUiState(
     val videos: List<VideoItem> = emptyList(),
+    val musicTracks: List<VideoItem> = emptyList(),
     val folders: List<FolderGroup> = emptyList(),
     val series: List<SeriesGroup> = emptyList(),
     val continueWatching: List<VideoItem> = emptyList(),
@@ -44,11 +48,10 @@ data class LibraryUiState(
     val selectedFolderPath: String? = null,
     val selectedFolderName: String? = null,
     val selectedSeriesName: String? = null,
-    val sort: LibrarySort = LibrarySort.DATE_DESC,
+    val globalSort: GlobalSortConfig = GlobalSortConfig(),
     val isRefreshing: Boolean = false,
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class LibraryViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as AetherApplication
@@ -61,58 +64,96 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val selectedSeriesName = MutableStateFlow<String?>(null)
     private val isRefreshing = MutableStateFlow(false)
 
-    private val filteredVideosFlow = searchQuery
-        .debounce(150L)
-        .flatMapLatest { query ->
-            if (query.isBlank()) repo.observeAllVideos() else repo.searchVideos(query)
+    // Prebuilt Trie + Graph index updated strictly off main thread on Dispatchers.Default
+    private data class IndexedCatalog(
+        val allVideos: List<VideoItem>,
+        val allMusic: List<VideoItem>,
+        val continueWatching: List<VideoItem>,
+        val videoTrie: MediaSearchTrie<VideoItem>,
+        val musicTrie: MediaSearchTrie<VideoItem>,
+        val graph: com.aether.player.core.dsa.LibraryGraphSnapshot,
+    )
+
+    private val indexedCatalogFlow = repo.observeAllMedia()
+        .map { allMedia ->
+            val videos = ArrayList<VideoItem>(allMedia.size)
+            val music = ArrayList<VideoItem>()
+            val resumable = ArrayList<VideoItem>()
+            for (item in allMedia) {
+                if (item.isAudioOnly) {
+                    music.add(item)
+                } else {
+                    videos.add(item)
+                }
+                if (item.positionMs > 1500L && item.progressFraction < 0.96f) {
+                    resumable.add(item)
+                }
+            }
+            // Top-K Min-Heap: O(N log K) Continue Watching without full sort
+            val topContinue = TopKMediaHeap.selectTopK(resumable, k = 15) { it.lastPlayedMs }
+            val videoTrie = MediaSearchTrie<VideoItem>(
+                idSelector = { it.mediaKey },
+                textSelector = { "${it.title} ${it.displayName} ${it.folderName}" },
+            ).build(videos)
+            val musicTrie = MediaSearchTrie<VideoItem>(
+                idSelector = { it.mediaKey },
+                textSelector = { "${it.title} ${it.displayName} ${it.artist} ${it.folderName}" },
+            ).build(music)
+            // Single-pass O(N) HashMap Folder & TV Series Index
+            val graph = LibraryGraphIndex.build(videos)
+            IndexedCatalog(videos, music, topContinue, videoTrie, musicTrie, graph)
         }
+        .flowOn(Dispatchers.Default)
 
     val uiState: StateFlow<LibraryUiState> = combine(
-        filteredVideosFlow,
-        repo.observeContinueWatching(),
+        indexedCatalogFlow,
         searchQuery,
         activeTab,
         selectedFolderPath,
         selectedSeriesName,
-        prefs.librarySort,
+        prefs.globalSort,
         isRefreshing,
     ) { values ->
-        @Suppress("UNCHECKED_CAST")
-        val rawVideos = values[0] as List<VideoItem>
-        @Suppress("UNCHECKED_CAST")
-        val continueList = values[1] as List<VideoItem>
-        val query = values[2] as String
-        val tab = values[3] as LibraryTab
-        val folderPath = values[4] as String?
-        val seriesName = values[5] as String?
-        val sort = values[6] as LibrarySort
-        val refreshing = values[7] as Boolean
+        val catalog = values[0] as IndexedCatalog
+        val query = values[1] as String
+        val tab = values[2] as LibraryTab
+        val folderPath = values[3] as String?
+        val seriesName = values[4] as String?
+        val sortConfig = values[5] as GlobalSortConfig
+        val refreshing = values[6] as Boolean
 
-        val sortedVideos = sortVideos(rawVideos, sort)
-        val folders = VideoRepository.groupIntoFolders(sortedVideos)
-        val seriesList = SeriesParser.groupIntoSeries(sortedVideos)
+        // O(L) Trie lookup (zero lag while typing!)
+        val matchedVideos = if (query.isBlank()) catalog.allVideos else catalog.videoTrie.search(query)
+        val matchedMusic = if (query.isBlank()) catalog.allMusic else catalog.musicTrie.search(query)
 
-        val visibleVideos = when {
-            folderPath != null -> sortedVideos.filter { it.folderPath == folderPath }
-            seriesName != null -> seriesList.firstOrNull { it.seriesName == seriesName }
-                ?.seasons?.values?.flatten()?.map { it.video } ?: emptyList()
-            else -> sortedVideos
+        // Apply Global Sort universally across Folders, Folder Contents, Series, All Videos, Music & Search
+        val sortedFolders = GlobalMediaSorter.sortFolders(catalog.graph.folders, sortConfig)
+        val sortedMusic = GlobalMediaSorter.sortMedia(matchedMusic, sortConfig)
+
+        val scopedVideos = when {
+            query.isNotBlank() -> matchedVideos
+            folderPath != null -> catalog.graph.videosByFolder[folderPath].orEmpty()
+            seriesName != null -> catalog.graph.episodesBySeries[seriesName].orEmpty()
+            else -> matchedVideos
         }
+        val sortedVideos = GlobalMediaSorter.sortMedia(scopedVideos, sortConfig)
+
         val folderName = folderPath?.let { path ->
-            folders.firstOrNull { it.folderPath == path }?.folderName ?: path.substringAfterLast('/')
+            sortedFolders.firstOrNull { it.folderPath == path }?.folderName ?: path.substringAfterLast('/')
         }
 
         LibraryUiState(
-            videos = visibleVideos,
-            folders = folders,
-            series = seriesList,
-            continueWatching = continueList,
+            videos = sortedVideos,
+            musicTracks = sortedMusic,
+            folders = sortedFolders,
+            series = catalog.graph.series,
+            continueWatching = catalog.continueWatching,
             searchQuery = query,
             activeTab = tab,
             selectedFolderPath = folderPath,
             selectedFolderName = folderName,
             selectedSeriesName = seriesName,
-            sort = sort,
+            globalSort = sortConfig,
             isRefreshing = refreshing,
         )
     }
@@ -135,9 +176,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun onSearchQueryChange(query: String) {
-        searchQuery.value = query
-    }
+    fun onSearchQueryChange(query: String) { searchQuery.value = query }
 
     fun onTabSelected(tab: LibraryTab) {
         activeTab.value = tab
@@ -160,14 +199,12 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         selectedSeriesName.value = null
     }
 
-    fun setSort(sort: LibrarySort) {
-        viewModelScope.launch { prefs.setLibrarySort(sort) }
+    fun setGlobalSort(field: GlobalSortField, direction: SortDirection) {
+        viewModelScope.launch { prefs.setGlobalSort(GlobalSortConfig(field, direction)) }
     }
 
-    private fun sortVideos(videos: List<VideoItem>, sort: LibrarySort): List<VideoItem> = when (sort) {
-        LibrarySort.DATE_DESC -> videos.sortedByDescending { it.dateModifiedSec }
-        LibrarySort.NAME_ASC -> videos.sortedBy { it.title.lowercase() }
-        LibrarySort.DURATION_DESC -> videos.sortedByDescending { it.durationMs }
-        LibrarySort.SIZE_DESC -> videos.sortedByDescending { it.sizeBytes }
+    fun toggleGlobalSortDirection() {
+        val current = uiState.value.globalSort
+        viewModelScope.launch { prefs.setGlobalSort(current.copy(direction = current.direction.toggle())) }
     }
 }

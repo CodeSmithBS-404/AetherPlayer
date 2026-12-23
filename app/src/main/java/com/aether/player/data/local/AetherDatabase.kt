@@ -11,7 +11,7 @@ import androidx.room.RoomDatabase
         VideoFtsEntity::class,
         VideoPlaybackStateEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class AetherDatabase : RoomDatabase() {

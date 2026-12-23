@@ -31,12 +31,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * Compliant Foreground [MediaSessionService] implementing True Zero-Video Background Play:
- * - Shuts down video decoding (`vid=no`) & detaches SurfaceView in background / screen-off
- * - Holds a `PARTIAL_WAKE_LOCK` strictly while audio is actively playing; releases on pause
- * - Auto-stops and releases mpv after configurable idle timeout (default 3 min paused)
- * - Cleanly handles Android AudioFocus (duck / pause on calls) & headphone disconnect
- * - Exposes lock-screen, notification, and Bluetooth AVRCP media controls via Media3
+ * Compliant Foreground [MediaSessionService] respecting strict media classification:
+ * - **Video (`isAudioOnly == false`):** Only runs in background when explicitly armed via the
+ *   player HUD Background Play button (`isManualBgPlayArmed == true`). If the screen turns off
+ *   or app goes to background without manual arming, playback pauses immediately.
+ * - **Music / Audio (`isAudioOnly == true`):** Auto-continues cleanly with lock-screen and
+ *   Bluetooth AVRCP controls.
  */
 class AetherPlaybackService : MediaSessionService() {
 
@@ -59,12 +59,8 @@ class AetherPlaybackService : MediaSessionService() {
                 playerBridge?.invalidate()
                 scheduleIdleShutdown()
             }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                engine.setVolumeDuckScale(0.25f)
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                engine.setVolumeDuckScale(1.0f)
-            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> engine.setVolumeDuckScale(0.25f)
+            AudioManager.AUDIOFOCUS_GAIN -> engine.setVolumeDuckScale(1.0f)
         }
     }
 
@@ -81,9 +77,28 @@ class AetherPlaybackService : MediaSessionService() {
                     }
                 }
                 Intent.ACTION_SCREEN_OFF -> {
-                    if (PlayerSessionHolder.isPlaying.value) {
-                        PlayerSessionHolder.setBackgroundMode(true)
-                        PlayerSessionHolder.getEngineOrNull()?.enterZeroVideoMode()
+                    serviceScope.launch {
+                        val prefs = (application as AetherApplication).userPreferences
+                        val mode = runCatching { prefs.settings.first().backgroundPlayMode }
+                            .getOrDefault(com.aether.player.core.model.BackgroundPlayMode.ALWAYS)
+                        val action = PlayerSessionHolder.backgroundController.onScreenOff(
+                            isPlaying = PlayerSessionHolder.isPlaying.value,
+                            mode = mode,
+                        )
+                        if (action == BackgroundExitAction.CONTINUE_BACKGROUND_AUDIO) {
+                            PlayerSessionHolder.setBackgroundMode(true)
+                            if (!PlayerSessionHolder.isAudioOnly.value) {
+                                PlayerSessionHolder.getEngineOrNull()?.enterZeroVideoMode()
+                            }
+                            requestAudioFocus()
+                            acquireWakeLock()
+                        } else {
+                            PlayerSessionHolder.getEngineOrNull()?.setPaused(true)
+                            PlayerSessionHolder.updatePlaying(false)
+                            releaseWakeLock()
+                            stopSelf()
+                        }
+                        playerBridge?.invalidate()
                     }
                 }
             }
@@ -123,8 +138,16 @@ class AetherPlaybackService : MediaSessionService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_ENTER_BG -> {
+                val allowed = PlayerSessionHolder.isAudioOnly.value ||
+                    PlayerSessionHolder.backgroundController.isManualBgPlayArmed
+                if (!allowed) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 PlayerSessionHolder.setBackgroundMode(true)
-                PlayerSessionHolder.getEngineOrNull()?.enterZeroVideoMode()
+                if (!PlayerSessionHolder.isAudioOnly.value) {
+                    PlayerSessionHolder.getEngineOrNull()?.enterZeroVideoMode()
+                }
                 if (PlayerSessionHolder.isPlaying.value) {
                     requestAudioFocus()
                     acquireWakeLock()
@@ -134,9 +157,7 @@ class AetherPlaybackService : MediaSessionService() {
                 }
                 playerBridge?.invalidate()
             }
-            ACTION_STOP_SERVICE -> {
-                stopAndRelease()
-            }
+            ACTION_STOP_SERVICE -> stopAndRelease()
         }
         return super.onStartCommand(intent, flags, startId)
     }
@@ -160,9 +181,7 @@ class AetherPlaybackService : MediaSessionService() {
             }
         }
         serviceScope.launch {
-            PlayerSessionHolder.activeTitle.collect {
-                playerBridge?.invalidate()
-            }
+            PlayerSessionHolder.activeTitle.collect { playerBridge?.invalidate() }
         }
     }
 
@@ -183,7 +202,10 @@ class AetherPlaybackService : MediaSessionService() {
         val manager = audioManager ?: return
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+            .setContentType(
+                if (PlayerSessionHolder.isAudioOnly.value) AudioAttributes.CONTENT_TYPE_MUSIC
+                else AudioAttributes.CONTENT_TYPE_MOVIE,
+            )
             .build()
         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(attrs)
@@ -200,7 +222,7 @@ class AetherPlaybackService : MediaSessionService() {
     }
 
     private fun acquireWakeLock() {
-        wakeLock?.takeIf { !it.isHeld }?.acquire(4 * 60 * 60 * 1000L) // Safety 4h cap
+        wakeLock?.takeIf { !it.isHeld }?.acquire(4 * 60 * 60 * 1000L)
     }
 
     private fun releaseWakeLock() {
@@ -243,26 +265,21 @@ class AetherPlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
-    /**
-     * Minimal Media3 [SimpleBasePlayer] adapter bridging lock-screen / Bluetooth AVRCP
-     * controls directly to the live [MpvPlayerEngine].
-     */
     private inner class MpvSessionPlayerBridge : SimpleBasePlayer(android.os.Looper.getMainLooper()) {
 
-        fun invalidate() {
-            invalidateState()
-        }
+        fun invalidate() { invalidateState() }
 
         override fun getState(): State {
             val engine = PlayerSessionHolder.getEngineOrNull()
             val title = PlayerSessionHolder.activeTitle.value
+            val isMusic = PlayerSessionHolder.isAudioOnly.value
             val playing = engine != null && !engine.getPaused()
             val durationMs = ((engine?.getDurationSeconds() ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
             val positionMs = ((engine?.getPositionSeconds() ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
 
             val metadata = MediaMetadata.Builder()
                 .setTitle(title)
-                .setArtist("AetherPlayer Background Audio")
+                .setArtist(if (isMusic) "AetherPlayer Music" else "AetherPlayer Background Audio")
                 .build()
             val item = MediaItemData.Builder(PlayerSessionHolder.activeMediaKey.value.ifBlank { "aether_media" })
                 .setMediaItem(MediaItem.Builder().setMediaMetadata(metadata).build())
@@ -299,11 +316,7 @@ class AetherPlaybackService : MediaSessionService() {
             return Futures.immediateVoidFuture()
         }
 
-        override fun handleSeek(
-            mediaItemIndex: Int,
-            positionMs: Long,
-            seekCommand: Int,
-        ): ListenableFuture<*> {
+        override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
             val engine = PlayerSessionHolder.getEngineOrNull()
             serviceScope.launch {
                 when (seekCommand) {
@@ -337,7 +350,7 @@ class AetherPlaybackService : MediaSessionService() {
             val intent = Intent(context, AetherPlaybackService::class.java).apply {
                 action = ACTION_STOP_SERVICE
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
     }
 }

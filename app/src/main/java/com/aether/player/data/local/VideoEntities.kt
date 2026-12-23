@@ -36,12 +36,12 @@ data class VideoEntity(
     val dateAddedSec: Long,
     @ColumnInfo(name = "date_modified_sec")
     val dateModifiedSec: Long,
+    @ColumnInfo(name = "is_audio_only", defaultValue = "0")
+    val isAudioOnly: Boolean = false,
+    @ColumnInfo(name = "artist", defaultValue = "")
+    val artist: String = "",
 )
 
-/**
- * Native SQLite FTS4 content-synced index over [VideoEntity] for instant
- * sub-millisecond full-text search across thousands of video files.
- */
 @Fts4(contentEntity = VideoEntity::class)
 @Entity(tableName = "videos_fts")
 data class VideoFtsEntity(
@@ -53,10 +53,6 @@ data class VideoFtsEntity(
     val folderName: String,
 )
 
-/**
- * Per-video persistent playback memory. Kept separate from [VideoEntity] so
- * MediaStore re-syncs never clobber user resume timestamps or track selections.
- */
 @Entity(tableName = "video_playback_state")
 data class VideoPlaybackStateEntity(
     @PrimaryKey

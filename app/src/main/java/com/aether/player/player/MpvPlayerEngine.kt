@@ -612,6 +612,51 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         mpv?.let { runCatching { it.setPropertyInt("volume", target) } }
     }
 
+    /**
+     * Instant (<1 ms) Stage 1 metadata read from `mpv` for AdaptiveOrientationEngine.
+     */
+    fun getVideoParamsSnapshot(): VideoGeometryParams? {
+        val instance = mpv ?: return null
+        return runCatching {
+            val w = instance.getPropertyInt("video-params/w") ?: 0
+            val h = instance.getPropertyInt("video-params/h") ?: 0
+            val aspect = (instance.getPropertyDouble("video-params/aspect") ?: 0.0).toFloat()
+            val rotate = instance.getPropertyInt("video-params/rotate") ?: 0
+            if (w <= 0 || h <= 0) null else VideoGeometryParams(w, h, aspect, rotate)
+        }.getOrNull()
+    }
+
+    /**
+     * Lightweight Stage 2 cropdetect probe: attaches FFmpeg `cropdetect` only for
+     * a brief window while measuring active content bounds, then removes it completely
+     * so ongoing playback incurs zero filter overhead.
+     */
+    fun enableCropDetectProbe() {
+        val instance = mpv ?: return
+        runCatching {
+            instance.command(arrayOf("vf", "add", "@aethercrop:lavfi=[cropdetect=limit=24:round=2:reset=1]"))
+        }
+    }
+
+    fun disableCropDetectProbe() {
+        val instance = mpv ?: return
+        runCatching {
+            instance.command(arrayOf("vf", "remove", "@aethercrop"))
+        }
+    }
+
+    fun readCropDetectSize(): Pair<Int, Int>? {
+        val instance = mpv ?: return null
+        return runCatching {
+            val meta = instance.getPropertyNode("vf-metadata/aethercrop")
+            val w = meta["lavfi.cropdetect.w"]?.string?.toIntOrNull()
+                ?: meta["lavfi.cropdetect.w"]?.long?.toInt()
+            val h = meta["lavfi.cropdetect.h"]?.string?.toIntOrNull()
+                ?: meta["lavfi.cropdetect.h"]?.long?.toInt()
+            if (w != null && h != null && w > 0 && h > 0) w to h else null
+        }.getOrNull()
+    }
+
     override fun close() {
         val instance = mpv ?: return
         mpv = null

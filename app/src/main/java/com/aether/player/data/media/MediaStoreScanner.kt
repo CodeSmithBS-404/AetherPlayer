@@ -11,8 +11,16 @@ import java.io.File
 
 class MediaStoreScanner(private val contentResolver: ContentResolver) {
 
-    suspend fun scanVideos(): List<VideoEntity> = withContext(Dispatchers.IO) {
-        val results = ArrayList<VideoEntity>(128)
+    suspend fun scanAllMedia(): List<VideoEntity> = withContext(Dispatchers.IO) {
+        val out = ArrayList<VideoEntity>(256)
+        runCatching { scanVideosInto(out) }
+        runCatching { scanAudioInto(out) }
+        out
+    }
+
+    suspend fun scanVideos(): List<VideoEntity> = scanAllMedia()
+
+    private fun scanVideosInto(results: MutableList<VideoEntity>) {
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
         } else {
@@ -42,9 +50,13 @@ class MediaStoreScanner(private val contentResolver: ContentResolver) {
             }
         }.toTypedArray()
 
-        val sortOrder = "${MediaStore.Video.Media.DATE_MODIFIED} DESC"
-
-        contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+        contentResolver.query(
+            collection,
+            projection,
+            null,
+            null,
+            "${MediaStore.Video.Media.DATE_MODIFIED} DESC",
+        )?.use { cursor ->
             val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
             val titleIdx = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.TITLE)
             val displayNameIdx = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
@@ -58,40 +70,22 @@ class MediaStoreScanner(private val contentResolver: ContentResolver) {
             val bucketIdx = cursor.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
             @Suppress("DEPRECATION")
             val dataIdx = cursor.getColumnIndex(MediaStore.Video.Media.DATA)
-            val relPathIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                cursor.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
-            } else {
-                -1
-            }
-            val pendingIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                cursor.getColumnIndex(MediaStore.Video.Media.IS_PENDING)
-            } else {
-                -1
-            }
-            val trashedIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                cursor.getColumnIndex(MediaStore.Video.Media.IS_TRASHED)
-            } else {
-                -1
-            }
+            val relPathIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) cursor.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH) else -1
+            val pendingIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) cursor.getColumnIndex(MediaStore.Video.Media.IS_PENDING) else -1
+            val trashedIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) cursor.getColumnIndex(MediaStore.Video.Media.IS_TRASHED) else -1
 
             while (cursor.moveToNext()) {
                 if (pendingIdx >= 0 && cursor.getInt(pendingIdx) != 0) continue
                 if (trashedIdx >= 0 && cursor.getInt(trashedIdx) != 0) continue
-
                 val size = cursor.getLong(sizeIdx)
                 if (size <= 0L) continue
 
                 val id = cursor.getLong(idIdx)
                 val uri = ContentUris.withAppendedId(collection, id).toString()
                 val filePath = if (dataIdx >= 0) cursor.getString(dataIdx).orEmpty() else ""
-                val displayName = cursor.getString(displayNameIdx)
-                    ?: filePath.substringAfterLast('/', "Video $id")
+                val displayName = cursor.getString(displayNameIdx) ?: filePath.substringAfterLast('/', "Video $id")
                 val rawTitle = cursor.getString(titleIdx).orEmpty()
-                val title = if (rawTitle.isNotBlank()) {
-                    rawTitle
-                } else {
-                    displayName.substringBeforeLast('.')
-                }
+                val title = if (rawTitle.isNotBlank()) rawTitle else displayName.substringBeforeLast('.')
                 val relPath = if (relPathIdx >= 0) cursor.getString(relPathIdx).orEmpty() else ""
                 val folderPath = when {
                     filePath.isNotBlank() -> File(filePath).parent ?: relPath.trimEnd('/')
@@ -105,8 +99,6 @@ class MediaStoreScanner(private val contentResolver: ContentResolver) {
                     else -> "Root"
                 }
 
-                // Stable mediaKey: prefer content URI for MediaStore items so re-scans
-                // keep playback history attached seamlessly.
                 results.add(
                     VideoEntity(
                         mediaKey = uri,
@@ -123,10 +115,110 @@ class MediaStoreScanner(private val contentResolver: ContentResolver) {
                         mimeType = cursor.getString(mimeIdx) ?: "video/*",
                         dateAddedSec = cursor.getLong(dateAddedIdx),
                         dateModifiedSec = cursor.getLong(dateModifiedIdx),
+                        isAudioOnly = false,
+                        artist = "",
                     ),
                 )
             }
         }
-        results
+    }
+
+    private fun scanAudioInto(results: MutableList<VideoEntity>) {
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        } else {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        }
+
+        val projection = buildList {
+            add(MediaStore.Audio.Media._ID)
+            add(MediaStore.Audio.Media.TITLE)
+            add(MediaStore.Audio.Media.DISPLAY_NAME)
+            add(MediaStore.Audio.Media.ARTIST)
+            add(MediaStore.Audio.Media.DURATION)
+            add(MediaStore.Audio.Media.SIZE)
+            add(MediaStore.Audio.Media.MIME_TYPE)
+            add(MediaStore.Audio.Media.DATE_ADDED)
+            add(MediaStore.Audio.Media.DATE_MODIFIED)
+            add(MediaStore.Audio.Media.IS_MUSIC)
+            @Suppress("DEPRECATION")
+            add(MediaStore.Audio.Media.DATA)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Audio.Media.RELATIVE_PATH)
+                add(MediaStore.Audio.Media.IS_PENDING)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                add(MediaStore.Audio.Media.IS_TRASHED)
+            }
+        }.toTypedArray()
+
+        contentResolver.query(
+            collection,
+            projection,
+            "${MediaStore.Audio.Media.IS_MUSIC} != 0",
+            null,
+            "${MediaStore.Audio.Media.DATE_MODIFIED} DESC",
+        )?.use { cursor ->
+            val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val titleIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+            val displayNameIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+            val artistIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+            val durationIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+            val sizeIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+            val mimeIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+            val dateAddedIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+            val dateModifiedIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
+            @Suppress("DEPRECATION")
+            val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+            val relPathIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH) else -1
+            val pendingIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) cursor.getColumnIndex(MediaStore.Audio.Media.IS_PENDING) else -1
+            val trashedIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) cursor.getColumnIndex(MediaStore.Audio.Media.IS_TRASHED) else -1
+
+            while (cursor.moveToNext()) {
+                if (pendingIdx >= 0 && cursor.getInt(pendingIdx) != 0) continue
+                if (trashedIdx >= 0 && cursor.getInt(trashedIdx) != 0) continue
+                val size = cursor.getLong(sizeIdx)
+                val duration = cursor.getLong(durationIdx).coerceAtLeast(0L)
+                // Filter out tiny notification/ringtone clips
+                if (size <= 0L || (duration in 1..4999L)) continue
+
+                val id = cursor.getLong(idIdx)
+                val uri = ContentUris.withAppendedId(collection, id).toString()
+                val filePath = if (dataIdx >= 0) cursor.getString(dataIdx).orEmpty() else ""
+                val displayName = cursor.getString(displayNameIdx) ?: filePath.substringAfterLast('/', "Audio $id")
+                val rawTitle = cursor.getString(titleIdx).orEmpty()
+                val title = if (rawTitle.isNotBlank()) rawTitle else displayName.substringBeforeLast('.')
+                val rawArtist = if (artistIdx >= 0) cursor.getString(artistIdx).orEmpty() else ""
+                val artist = if (rawArtist.equals("<unknown>", ignoreCase = true)) "" else rawArtist
+                val relPath = if (relPathIdx >= 0) cursor.getString(relPathIdx).orEmpty() else ""
+                val folderPath = when {
+                    filePath.isNotBlank() -> File(filePath).parent ?: relPath.trimEnd('/')
+                    relPath.isNotBlank() -> relPath.trimEnd('/')
+                    else -> "Music"
+                }
+                val folderName = folderPath.substringAfterLast('/').ifBlank { "Music" }
+
+                results.add(
+                    VideoEntity(
+                        mediaKey = uri,
+                        contentUri = uri,
+                        filePath = filePath,
+                        title = title,
+                        displayName = displayName,
+                        folderPath = folderPath,
+                        folderName = folderName,
+                        durationMs = duration,
+                        sizeBytes = size,
+                        width = 0,
+                        height = 0,
+                        mimeType = cursor.getString(mimeIdx) ?: "audio/*",
+                        dateAddedSec = cursor.getLong(dateAddedIdx),
+                        dateModifiedSec = cursor.getLong(dateModifiedIdx),
+                        isAudioOnly = true,
+                        artist = artist,
+                    ),
+                )
+            }
+        }
     }
 }

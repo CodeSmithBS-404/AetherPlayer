@@ -1,5 +1,7 @@
 package com.aether.player.core.model
 
+import androidx.compose.runtime.Immutable
+
 enum class AspectMode(val label: String) {
     FIT("Fit"),
     FILL("Fill"),
@@ -15,11 +17,28 @@ enum class AspectMode(val label: String) {
     }
 }
 
-enum class LibrarySort(val label: String) {
-    DATE_DESC("Newest"),
-    NAME_ASC("Name"),
-    DURATION_DESC("Longest"),
-    SIZE_DESC("Largest"),
+enum class GlobalSortField(val label: String, val shortLabel: String) {
+    DATE_MODIFIED("Date Modified", "Date"),
+    NAME("Name", "Name"),
+    FILE_SIZE("File Size", "Size"),
+    DURATION("Duration", "Length"),
+    RESOLUTION_TYPE("Resolution / Type", "Type"),
+}
+
+enum class SortDirection(val label: String, val arrow: String) {
+    ASC("Ascending", "↑"),
+    DESC("Descending", "↓"),
+    ;
+
+    fun toggle(): SortDirection = if (this == ASC) DESC else ASC
+}
+
+@Immutable
+data class GlobalSortConfig(
+    val field: GlobalSortField = GlobalSortField.DATE_MODIFIED,
+    val direction: SortDirection = SortDirection.DESC,
+) {
+    val chipLabel: String get() = "${this.field.shortLabel} ${direction.arrow}"
 }
 
 enum class HwDecMode(val label: String, val mpvValue: String) {
@@ -39,8 +58,8 @@ enum class AudioOutputMode(val label: String, val mpvValue: String) {
 }
 
 enum class BackgroundPlayMode(val label: String) {
-    ALWAYS("Always Continue"),
-    MANUAL("Button Only"),
+    ALWAYS("Music Auto / Video Manual"),
+    MANUAL("Manual Button Only"),
     OFF("Disabled"),
 }
 
@@ -66,6 +85,27 @@ enum class NetworkProtocol(val label: String, val defaultPort: Int, val scheme: 
     HTTP("Direct HTTP/S", 443, "https"),
 }
 
+enum class OrientationDecision {
+    PORTRAIT,
+    LANDSCAPE,
+}
+
+@Immutable
+data class AdaptiveOrientationWeights(
+    val wEffectiveAspect: Float = 2.6f,
+    val wActiveAspect: Float = 3.2f,
+    val wBlackBarRatio: Float = 0.0f,
+    val wDurationNorm: Float = 0.45f,
+    val wFolderPortraitHint: Float = -1.2f,
+    val bias: Float = -5.6f,
+    val bucketBiasJson: String = "{}",
+)
+
+/**
+ * Strictly `@Immutable` row model with precomputed display strings so
+ * Compose 120Hz LazyColumn/LazyRow skips all formatting and regex work during scroll.
+ */
+@Immutable
 data class VideoItem(
     val mediaKey: String,
     val contentUri: String,
@@ -83,20 +123,20 @@ data class VideoItem(
     val dateModifiedSec: Long,
     val positionMs: Long = 0L,
     val lastPlayedMs: Long = 0L,
-) {
-    val progressFraction: Float
-        get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val isAudioOnly: Boolean = false,
+    val artist: String = "",
+    // Precomputed off-main-thread display/sort cache
+    val titleLower: String = title.lowercase(),
+    val extension: String = displayName.substringAfterLast('.', "").uppercase(),
+    val formattedDuration: String = "",
+    val formattedSize: String = "",
+    val resolutionBadge: String = "",
+    val remainingLabel: String = "",
+    val progressFraction: Float = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+    val is4K: Boolean = width >= 3800 || height >= 2100,
+)
 
-    val extension: String
-        get() = displayName.substringAfterLast('.', "").uppercase()
-
-    val is4K: Boolean
-        get() = width >= 3800 || height >= 2100
-
-    val is1080p: Boolean
-        get() = !is4K && (width >= 1900 || height >= 1060)
-}
-
+@Immutable
 data class FolderGroup(
     val folderPath: String,
     val folderName: String,
@@ -104,22 +144,27 @@ data class FolderGroup(
     val totalSizeBytes: Long,
     val newestDateSec: Long,
     val previewUri: String?,
+    val subtitleLabel: String = "",
 )
 
+@Immutable
 data class EpisodeItem(
     val video: VideoItem,
     val season: Int,
     val episode: Int,
 )
 
+@Immutable
 data class SeriesGroup(
     val seriesName: String,
     val seasons: Map<Int, List<EpisodeItem>>,
     val totalEpisodes: Int,
     val previewUri: String?,
     val newestDateSec: Long,
+    val subtitleLabel: String = "",
 )
 
+@Immutable
 data class TrackInfo(
     val id: Int,
     val type: String, // "video", "audio", "sub"
@@ -159,6 +204,7 @@ data class TrackInfo(
         }
 }
 
+@Immutable
 data class ChapterInfo(
     val index: Int,
     val title: String,
@@ -166,22 +212,21 @@ data class ChapterInfo(
     val isSkipTarget: Boolean = false,
 )
 
+@Immutable
 data class VideoEqState(
-    val brightness: Int = 0, // -100..100
+    val brightness: Int = 0,
     val contrast: Int = 0,
     val saturation: Int = 0,
     val gamma: Int = 0,
     val hue: Int = 0,
-) {
-    val isDefault: Boolean
-        get() = brightness == 0 && contrast == 0 && saturation == 0 && gamma == 0 && hue == 0
-}
+)
 
+@Immutable
 data class AudioEqState(
     val enabled: Boolean = false,
     val nightMode: Boolean = false,
     val monoDownmix: Boolean = false,
-    val bandsDb: List<Int> = List(10) { 0 }, // 31,62,125,250,500,1k,2k,4k,8k,16k Hz (-12..12)
+    val bandsDb: List<Int> = List(10) { 0 },
 ) {
     companion object {
         val FREQUENCIES = listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
@@ -189,6 +234,7 @@ data class AudioEqState(
     }
 }
 
+@Immutable
 data class AbLoopState(
     val pointASec: Double? = null,
     val pointBSec: Double? = null,
@@ -196,12 +242,14 @@ data class AbLoopState(
     val isActive: Boolean get() = pointASec != null && pointBSec != null
 }
 
+@Immutable
 data class BluetoothAudioProfile(
     val deviceKey: String,
     val deviceName: String,
     val delayMs: Long,
 )
 
+@Immutable
 data class NetworkServer(
     val id: String,
     val name: String,
@@ -213,6 +261,7 @@ data class NetworkServer(
     val password: String = "",
 )
 
+@Immutable
 data class NetworkEntry(
     val name: String,
     val uri: String,
@@ -220,18 +269,19 @@ data class NetworkEntry(
     val sizeBytes: Long = 0L,
 )
 
+@Immutable
 data class VaultItem(
     val fileName: String,
     val filePath: String,
     val sizeBytes: Long,
     val modifiedMs: Long,
 ) {
-    val displayTitle: String
-        get() = fileName.substringBeforeLast('.')
+    val displayTitle: String get() = fileName.substringBeforeLast('.')
 }
 
+@Immutable
 data class AppSettings(
-    val librarySort: LibrarySort = LibrarySort.DATE_DESC,
+    val globalSort: GlobalSortConfig = GlobalSortConfig(),
     val backgroundPlayMode: BackgroundPlayMode = BackgroundPlayMode.ALWAYS,
     val idleStopMinutes: Int = 3,
     val gesturesEnabled: Boolean = true,
@@ -239,6 +289,7 @@ data class AppSettings(
     val holdSpeed: Double = 2.0,
     val volumeBoostEnabled: Boolean = true,
     val autoMatchFrameRate: Boolean = true,
+    val autoAdaptiveOrientation: Boolean = true,
     val videoQualityMode: VideoQualityMode = VideoQualityMode.BATTERY_SAVER,
     val debandEnabled: Boolean = false,
     val hwdecMode: HwDecMode = HwDecMode.HW_PLUS,
@@ -253,6 +304,7 @@ data class AppSettings(
     val subBorderSize: Float = 2.5f,
     val subPos: Int = 95,
     val subCharset: String = "auto",
+    val adaptiveWeights: AdaptiveOrientationWeights = AdaptiveOrientationWeights(),
     val bluetoothProfiles: List<BluetoothAudioProfile> = emptyList(),
     val networkServers: List<NetworkServer> = emptyList(),
 )

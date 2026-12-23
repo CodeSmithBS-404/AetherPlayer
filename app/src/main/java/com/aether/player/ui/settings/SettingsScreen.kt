@@ -178,6 +178,9 @@ fun SettingsScreen(
                     SettingsSwitch("Display Refresh-Rate Matching", "Matches panel Hz to 24/25/30/60fps video", settings.autoMatchFrameRate) {
                         scope.launch { prefs.setAutoMatchFrameRate(it) }
                     }
+                    SettingsSwitch("Adaptive Auto-Orientation", "Smart Portrait/Landscape using active-frame detection & learning", settings.autoAdaptiveOrientation) {
+                        scope.launch { prefs.setAutoAdaptiveOrientation(it) }
+                    }
                     SettingsSwitch("Intro / Outro Skip Chip", "Auto-detect OP/ED/Intro MKV chapters", settings.autoSkipIntroHint) {
                         scope.launch { prefs.setAutoSkipIntroHint(it) }
                     }

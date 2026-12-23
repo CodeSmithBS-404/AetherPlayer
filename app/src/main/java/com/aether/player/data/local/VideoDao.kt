@@ -24,6 +24,8 @@ data class VideoWithProgressRow(
     @ColumnInfo(name = "mime_type") val mimeType: String,
     @ColumnInfo(name = "date_added_sec") val dateAddedSec: Long,
     @ColumnInfo(name = "date_modified_sec") val dateModifiedSec: Long,
+    @ColumnInfo(name = "is_audio_only") val isAudioOnly: Boolean,
+    @ColumnInfo(name = "artist") val artist: String,
     @ColumnInfo(name = "position_ms") val positionMs: Long?,
     @ColumnInfo(name = "last_played_ms") val lastPlayedMs: Long?,
 )
@@ -39,7 +41,29 @@ interface VideoDao {
         ORDER BY v.date_modified_sec DESC
         """,
     )
-    fun observeAllVideos(): Flow<List<VideoWithProgressRow>>
+    fun observeAllMedia(): Flow<List<VideoWithProgressRow>>
+
+    @Query(
+        """
+        SELECT v.*, p.position_ms, p.last_played_ms
+        FROM videos v
+        LEFT JOIN video_playback_state p ON v.media_key = p.media_key
+        WHERE v.is_audio_only = 0
+        ORDER BY v.date_modified_sec DESC
+        """,
+    )
+    fun observeVideosOnly(): Flow<List<VideoWithProgressRow>>
+
+    @Query(
+        """
+        SELECT v.*, p.position_ms, p.last_played_ms
+        FROM videos v
+        LEFT JOIN video_playback_state p ON v.media_key = p.media_key
+        WHERE v.is_audio_only = 1
+        ORDER BY v.date_modified_sec DESC
+        """,
+    )
+    fun observeMusicOnly(): Flow<List<VideoWithProgressRow>>
 
     @Query(
         """

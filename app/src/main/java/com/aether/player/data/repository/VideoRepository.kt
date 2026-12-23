@@ -1,8 +1,8 @@
 package com.aether.player.data.repository
 
 import com.aether.player.core.model.AspectMode
-import com.aether.player.core.model.FolderGroup
 import com.aether.player.core.model.VideoItem
+import com.aether.player.core.util.Formatters
 import com.aether.player.data.local.VideoDao
 import com.aether.player.data.local.VideoPlaybackStateEntity
 import com.aether.player.data.local.VideoWithProgressRow
@@ -18,8 +18,18 @@ class VideoRepository(
     private val mediaStoreScanner: MediaStoreScanner,
 ) {
 
-    fun observeAllVideos(): Flow<List<VideoItem>> =
-        videoDao.observeAllVideos()
+    fun observeAllMedia(): Flow<List<VideoItem>> =
+        videoDao.observeAllMedia()
+            .map { rows -> rows.map(VideoWithProgressRow::toDomain) }
+            .flowOn(Dispatchers.Default)
+
+    fun observeVideosOnly(): Flow<List<VideoItem>> =
+        videoDao.observeVideosOnly()
+            .map { rows -> rows.map(VideoWithProgressRow::toDomain) }
+            .flowOn(Dispatchers.Default)
+
+    fun observeMusicOnly(): Flow<List<VideoItem>> =
+        videoDao.observeMusicOnly()
             .map { rows -> rows.map(VideoWithProgressRow::toDomain) }
             .flowOn(Dispatchers.Default)
 
@@ -28,23 +38,18 @@ class VideoRepository(
             .map { rows -> rows.map(VideoWithProgressRow::toDomain) }
             .flowOn(Dispatchers.Default)
 
-    fun searchVideos(rawQuery: String): Flow<List<VideoItem>> {
-        val ftsQuery = buildFtsPrefixQuery(rawQuery)
-        if (ftsQuery.isEmpty()) return observeAllVideos()
-        return videoDao.searchVideosFts(ftsQuery)
-            .map { rows -> rows.map(VideoWithProgressRow::toDomain) }
-            .flowOn(Dispatchers.Default)
-    }
-
     suspend fun syncMediaStore(): Int = withContext(Dispatchers.IO) {
-        val videos = mediaStoreScanner.scanVideos()
-        videoDao.replaceCatalog(videos)
-        videos.size
+        val media = mediaStoreScanner.scanAllMedia()
+        videoDao.replaceCatalog(media)
+        media.size
     }
 
     suspend fun getVideoByKey(mediaKey: String): VideoItem? = withContext(Dispatchers.IO) {
         val entity = videoDao.getVideoByKey(mediaKey) ?: return@withContext null
         val state = videoDao.getPlaybackState(mediaKey)
+        val posMs = state?.positionMs ?: 0L
+        val durMs = entity.durationMs
+        val remMs = (durMs - posMs).coerceAtLeast(0L)
         VideoItem(
             mediaKey = entity.mediaKey,
             contentUri = entity.contentUri,
@@ -53,22 +58,30 @@ class VideoRepository(
             displayName = entity.displayName,
             folderPath = entity.folderPath,
             folderName = entity.folderName,
-            durationMs = entity.durationMs,
+            durationMs = durMs,
             sizeBytes = entity.sizeBytes,
             width = entity.width,
             height = entity.height,
             mimeType = entity.mimeType,
             dateAddedSec = entity.dateAddedSec,
             dateModifiedSec = entity.dateModifiedSec,
-            positionMs = state?.positionMs ?: 0L,
+            positionMs = posMs,
             lastPlayedMs = state?.lastPlayedMs ?: 0L,
+            isAudioOnly = entity.isAudioOnly,
+            artist = entity.artist,
+            titleLower = entity.title.lowercase(),
+            extension = entity.displayName.substringAfterLast('.', "").uppercase(),
+            formattedDuration = Formatters.formatDurationMs(durMs),
+            formattedSize = Formatters.formatFileSize(entity.sizeBytes),
+            resolutionBadge = if (entity.isAudioOnly) "AUDIO" else Formatters.resolutionBadge(entity.width, entity.height).orEmpty(),
+            remainingLabel = "${Formatters.formatDurationMs(remMs)} left",
+            progressFraction = if (durMs > 0L) (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f) else 0f,
+            is4K = !entity.isAudioOnly && (entity.width >= 3800 || entity.height >= 2100),
         )
     }
 
     suspend fun getPlaybackState(mediaKey: String): VideoPlaybackStateEntity? =
-        withContext(Dispatchers.IO) {
-            videoDao.getPlaybackState(mediaKey)
-        }
+        withContext(Dispatchers.IO) { videoDao.getPlaybackState(mediaKey) }
 
     suspend fun savePlaybackState(
         mediaKey: String,
@@ -82,7 +95,6 @@ class VideoRepository(
         speed: Double,
     ) = withContext(Dispatchers.IO) {
         val existing = videoDao.getPlaybackState(mediaKey)
-        // Reset resume point to 0 if playback reached the very end (>98%)
         val sanitizedPosition = if (durationMs > 0L && positionMs > (durationMs * 0.98).toLong()) {
             0L
         } else {
@@ -104,56 +116,37 @@ class VideoRepository(
             ),
         )
     }
-
-    companion object {
-        /**
-         * Builds a safe SQLite FTS4 prefix query so arbitrary punctuation from the
-         * user never triggers MATCH syntax errors.
-         * Example: "dune 4k" -> "\"dune\"* \"4k\"*"
-         */
-        fun buildFtsPrefixQuery(rawQuery: String): String {
-            val tokens = rawQuery.trim()
-                .split(Regex("\\s+"))
-                .map { it.replace(Regex("[^\\p{L}\\p{N}_]"), "") }
-                .filter { it.isNotEmpty() }
-            if (tokens.isEmpty()) return ""
-            return tokens.joinToString(" ") { "$it*" }
-        }
-
-        fun groupIntoFolders(videos: List<VideoItem>): List<FolderGroup> {
-            return videos
-                .groupBy { it.folderPath }
-                .map { (path, items) ->
-                    val newest = items.maxByOrNull { it.dateModifiedSec }
-                    FolderGroup(
-                        folderPath = path,
-                        folderName = items.first().folderName,
-                        videoCount = items.size,
-                        totalSizeBytes = items.sumOf { it.sizeBytes },
-                        newestDateSec = newest?.dateModifiedSec ?: 0L,
-                        previewUri = newest?.contentUri,
-                    )
-                }
-                .sortedByDescending { it.newestDateSec }
-        }
-    }
 }
 
-private fun VideoWithProgressRow.toDomain(): VideoItem = VideoItem(
-    mediaKey = mediaKey,
-    contentUri = contentUri,
-    filePath = filePath,
-    title = title,
-    displayName = displayName,
-    folderPath = folderPath,
-    folderName = folderName,
-    durationMs = durationMs,
-    sizeBytes = sizeBytes,
-    width = width,
-    height = height,
-    mimeType = mimeType,
-    dateAddedSec = dateAddedSec,
-    dateModifiedSec = dateModifiedSec,
-    positionMs = positionMs ?: 0L,
-    lastPlayedMs = lastPlayedMs ?: 0L,
-)
+private fun VideoWithProgressRow.toDomain(): VideoItem {
+    val pos = positionMs ?: 0L
+    val remMs = (durationMs - pos).coerceAtLeast(0L)
+    return VideoItem(
+        mediaKey = mediaKey,
+        contentUri = contentUri,
+        filePath = filePath,
+        title = title,
+        displayName = displayName,
+        folderPath = folderPath,
+        folderName = folderName,
+        durationMs = durationMs,
+        sizeBytes = sizeBytes,
+        width = width,
+        height = height,
+        mimeType = mimeType,
+        dateAddedSec = dateAddedSec,
+        dateModifiedSec = dateModifiedSec,
+        positionMs = pos,
+        lastPlayedMs = lastPlayedMs ?: 0L,
+        isAudioOnly = isAudioOnly,
+        artist = artist,
+        titleLower = title.lowercase(),
+        extension = displayName.substringAfterLast('.', "").uppercase(),
+        formattedDuration = Formatters.formatDurationMs(durationMs),
+        formattedSize = Formatters.formatFileSize(sizeBytes),
+        resolutionBadge = if (isAudioOnly) "AUDIO" else Formatters.resolutionBadge(width, height).orEmpty(),
+        remainingLabel = "${Formatters.formatDurationMs(remMs)} left",
+        progressFraction = if (durationMs > 0L) (pos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+        is4K = !isAudioOnly && (width >= 3800 || height >= 2100),
+    )
+}

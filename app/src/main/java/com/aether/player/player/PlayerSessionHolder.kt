@@ -6,14 +6,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Process-scoped holder sharing the single active [MpvPlayerEngine] between
- * [PlayerViewModel] and [AetherPlaybackService] for seamless zero-stutter
- * foreground ↔ background ↔ PiP transitions.
+ * Process-scoped session holder sharing the single active [MpvPlayerEngine] and
+ * [BackgroundPlayController] between [PlayerViewModel] and [AetherPlaybackService].
  */
 object PlayerSessionHolder {
 
     @Volatile
     private var engineInstance: MpvPlayerEngine? = null
+
+    val backgroundController = BackgroundPlayController()
 
     private val _activeTitle = MutableStateFlow("AetherPlayer")
     val activeTitle: StateFlow<String> = _activeTitle.asStateFlow()
@@ -23,6 +24,9 @@ object PlayerSessionHolder {
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    private val _isAudioOnly = MutableStateFlow(false)
+    val isAudioOnly: StateFlow<Boolean> = _isAudioOnly.asStateFlow()
 
     private val _isBackgroundMode = MutableStateFlow(false)
     val isBackgroundMode: StateFlow<Boolean> = _isBackgroundMode.asStateFlow()
@@ -35,9 +39,14 @@ object PlayerSessionHolder {
 
     fun getEngineOrNull(): MpvPlayerEngine? = engineInstance
 
-    fun updateMetadata(mediaKey: String, title: String) {
+    fun updateMetadata(mediaKey: String, title: String, audioOnly: Boolean) {
         _activeMediaKey.value = mediaKey
         _activeTitle.value = title
+        _isAudioOnly.value = audioOnly
+    }
+
+    fun updateAudioOnly(audioOnly: Boolean) {
+        _isAudioOnly.value = audioOnly
     }
 
     fun updatePlaying(playing: Boolean) {
@@ -54,7 +63,9 @@ object PlayerSessionHolder {
             engineInstance = null
             _isPlaying.value = false
             _isBackgroundMode.value = false
+            _isAudioOnly.value = false
             _activeMediaKey.value = ""
+            backgroundController.onReturnToForeground()
         }
     }
 }

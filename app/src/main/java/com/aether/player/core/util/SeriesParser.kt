@@ -4,20 +4,31 @@ import com.aether.player.core.model.EpisodeItem
 import com.aether.player.core.model.SeriesGroup
 import com.aether.player.core.model.VideoItem
 
+data class ParsedEpisode(
+    val seriesName: String,
+    val season: Int,
+    val episode: Int,
+)
+
 /**
- * Off-main-thread regex helpers for Smart TV Series / Season auto-grouping
- * and MKV Intro/Outro chapter auto-detection.
+ * Off-main-thread regex helpers for Smart TV Series / Season auto-grouping,
+ * audio-only classification, and MKV Intro/Outro chapter auto-detection.
  */
 object SeriesParser {
 
+    private val audioExtensions = setOf(
+        "mp3", "flac", "m4a", "aac", "wav", "ogg", "opus", "wma", "alac", "aiff", "ape", "mka",
+    )
+
+    private val portraitFolderHint = Regex(
+        """(reel|reels|short|shorts|tiktok|story|stories|status|snap|vertical|portrait)""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val seasonEpisodePatterns = listOf(
-        // Show.Name.S01E02.1080p.mkv or Show Name S1 E2
         Regex("""^(.*?)[.\s_-]+[Ss](\d{1,2})[\s._-]*[Ee](\d{1,3})\b"""),
-        // Show Name 1x02
         Regex("""^(.*?)[.\s_-]+(\d{1,2})x(\d{1,3})\b"""),
-        // [Group] Show Name - 04 (1080p)
         Regex("""^(?:\[[^\]]+\]\s*)?(.+?)\s+-\s+(\d{1,3})(?:\s|\[|\(|$)"""),
-        // Show Name Episode 04 / Ep 4
         Regex("""^(.*?)[.\s_-]+(?:[Ee]pisode|[Ee]p)\.?\s*(\d{1,3})\b"""),
     )
 
@@ -26,44 +37,63 @@ object SeriesParser {
         RegexOption.IGNORE_CASE,
     )
 
+    fun isAudioOnlyPathOrUri(pathOrUri: String, mimeType: String? = null): Boolean {
+        if (!mimeType.isNullOrBlank() && mimeType.startsWith("audio/", ignoreCase = true)) {
+            return true
+        }
+        val clean = pathOrUri.substringBefore('?').substringBefore('#')
+        val ext = clean.substringAfterLast('.', "").lowercase()
+        return ext in audioExtensions
+    }
+
+    fun isPortraitFolderHint(folderNameOrPath: String): Boolean =
+        portraitFolderHint.containsMatchIn(folderNameOrPath)
+
     fun isSkipChapterTitle(title: String): Boolean {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return false
         return skipChapterRegex.containsMatchIn(trimmed)
     }
 
+    fun parseEpisodeInfo(video: VideoItem): ParsedEpisode? {
+        val parsed = parseEpisode(video.displayName.substringBeforeLast('.'))
+            ?: parseEpisode(video.title)
+            ?: return null
+        val clean = cleanSeriesName(parsed.first)
+        if (clean.length < 2) return null
+        return ParsedEpisode(seriesName = clean, season = parsed.second, episode = parsed.third)
+    }
+
     fun groupIntoSeries(videos: List<VideoItem>): List<SeriesGroup> {
         val episodesBySeries = LinkedHashMap<String, MutableList<EpisodeItem>>()
+        val names = LinkedHashMap<String, String>()
 
         for (video in videos) {
-            val parsed = parseEpisode(video.displayName.substringBeforeLast('.'))
-                ?: parseEpisode(video.title)
-                ?: continue
-            val (rawSeries, season, episode) = parsed
-            val cleanName = cleanSeriesName(rawSeries)
-            if (cleanName.length < 2) continue
-            val bucket = episodesBySeries.getOrPut(cleanName.lowercase()) { mutableListOf() }
-            bucket.add(EpisodeItem(video = video, season = season, episode = episode))
+            if (video.isAudioOnly) continue
+            val parsed = parseEpisodeInfo(video) ?: continue
+            val key = parsed.seriesName.lowercase()
+            names.putIfAbsent(key, parsed.seriesName)
+            episodesBySeries.getOrPut(key) { mutableListOf() }
+                .add(EpisodeItem(video = video, season = parsed.season, episode = parsed.episode))
         }
 
-        // Only surface series that have at least 2 episodes or clear SxxExx structure
         return episodesBySeries.entries
-            .mapNotNull { (_, items) ->
+            .mapNotNull { (key, items) ->
                 if (items.size < 2) return@mapNotNull null
-                val firstTitle = parseEpisode(items.first().video.displayName.substringBeforeLast('.'))?.first
-                    ?: parseEpisode(items.first().video.title)?.first
-                    ?: return@mapNotNull null
                 val seasons = items
                     .sortedWith(compareBy({ it.season }, { it.episode }))
                     .groupBy { it.season }
                     .toSortedMap()
                 val newest = items.maxByOrNull { it.video.dateModifiedSec }
+                val sCount = seasons.size
+                val eCount = items.size
                 SeriesGroup(
-                    seriesName = cleanSeriesName(firstTitle),
+                    seriesName = names[key] ?: return@mapNotNull null,
                     seasons = seasons,
-                    totalEpisodes = items.size,
+                    totalEpisodes = eCount,
                     previewUri = newest?.video?.contentUri,
                     newestDateSec = newest?.video?.dateModifiedSec ?: 0L,
+                    subtitleLabel = "${if (sCount == 1) "1 season" else "$sCount seasons"} · $eCount episodes",
                 )
             }
             .sortedByDescending { it.newestDateSec }
