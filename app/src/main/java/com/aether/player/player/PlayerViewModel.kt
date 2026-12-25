@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.view.Surface
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aether.player.AetherApplication
@@ -66,6 +67,7 @@ enum class PlayerSheet {
     INFO,
 }
 
+@Immutable
 data class PlayerUiState(
     val mediaKey: String = "",
     val title: String = "Loading…",
@@ -435,7 +437,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             delay(650L)
             if (!engine.isReady || _uiState.value.isAudioOnly || engine.isInZeroVideoMode) return@launch
             if (_uiState.value.settings.renderProfile == "gpu_copy_fallback") return@launch
-            val voOk = engine.getVoConfigured()
+            val voOk = withContext(Dispatchers.IO) { engine.getVoConfigured() }
             val pos = engine.getPositionSeconds()
             if (!voOk && pos <= 0.01 && !_uiState.value.isPaused) {
                 engine.fallbackToSafeGpuCopy()
@@ -456,7 +458,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 val s = _uiState.value
                 if (!engine.isReady || s.isAudioOnly || s.isPaused || engine.isInZeroVideoMode) continue
                 if (s.settings.upscalePreset != UpscalePreset.AI_AUTO) continue
-                val totalDrops = engine.getFrameDropCount() + engine.getDecoderFrameDropCount()
+                val totalDrops = withContext(Dispatchers.IO) {
+                    engine.getFrameDropCount() + engine.getDecoderFrameDropCount()
+                }
                 val steppedDown = aiGovernor.recordFrameDrops(
                     nowMs = System.currentTimeMillis(),
                     totalDrops = totalDrops,
@@ -509,6 +513,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             engine.pausedFlow().filterNotNull().distinctUntilChanged().collect { paused ->
+                engine.updateObservedPaused(paused)
                 _uiState.update { it.copy(isPaused = paused) }
                 AetherPlaybackEngine.updatePlaying(!paused)
                 if (paused) {
@@ -635,7 +640,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 when (event) {
                     is MpvPlayerEvent.FileLoaded -> {
                         engine.markFileLoaded()
-                        engine.logHwdecCurrentOnFileLoaded()
+                        viewModelScope.launch(Dispatchers.IO) { engine.logHwdecCurrentOnFileLoaded() }
                         // Reset `start` to "none" immediately after loading so subsequent reloads/seeks never jump
                         engine.resetStartProperty()
                         if (applySavedTracksOnLoad) {
@@ -1740,12 +1745,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun openSheet(sheet: PlayerSheet) {
         autoHideJob?.cancel()
         if (sheet == PlayerSheet.INFO) {
-            val info = engine.getVideoInfoSnapshot(
-                rawFilename = _uiState.value.rawFilename,
-                filePath = _uiState.value.filePath,
-                formattedSize = _uiState.value.formattedFileSize,
-            )
-            _uiState.update { it.copy(activeSheet = sheet, isHudVisible = true, videoInfo = info) }
+            _uiState.update { it.copy(activeSheet = sheet, isHudVisible = true) }
+            val rawName = _uiState.value.rawFilename
+            val path = _uiState.value.filePath
+            val size = _uiState.value.formattedFileSize
+            viewModelScope.launch {
+                val info = withContext(Dispatchers.IO) {
+                    engine.getVideoInfoSnapshot(
+                        rawFilename = rawName,
+                        filePath = path,
+                        formattedSize = size,
+                    )
+                }
+                _uiState.update { it.copy(videoInfo = info) }
+            }
         } else {
             _uiState.update { it.copy(activeSheet = sheet, isHudVisible = true) }
         }

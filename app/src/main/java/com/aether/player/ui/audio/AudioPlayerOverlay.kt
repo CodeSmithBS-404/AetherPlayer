@@ -377,7 +377,7 @@ private fun AudioPlayerFullScreen(
                         Text("No synced .lrc file found next to this track.", style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center, modifier = Modifier.padding(24.dp))
                     } else {
                         LazyColumn(state = lyricsListState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            itemsIndexed(queueState.lyrics) { index, line ->
+                            itemsIndexed(queueState.lyrics, key = { idx, line -> "${idx}_${line.timestampMs}" }, contentType = { _, _ -> "lyric_line" }) { index, line ->
                                 val isCurrent = index == activeLyricIdx
                                 Text(
                                     text = line.text,
@@ -396,7 +396,7 @@ private fun AudioPlayerFullScreen(
                 }
                 AudioDetailTab.QUEUE -> {
                     LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
-                        itemsIndexed(queueState.queue, key = { idx, item -> "${idx}_${item.mediaKey}" }) { index, item ->
+                        itemsIndexed(queueState.queue, key = { idx, item -> "${idx}_${item.mediaKey}" }, contentType = { _, _ -> "audio_queue_item" }) { index, item ->
                             val isCurrent = index == queueState.currentIndex
                             Row(
                                 modifier = Modifier

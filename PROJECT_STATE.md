@@ -1,7 +1,7 @@
 # AetherPlayer — Project State
 
 **Last Updated:** 2026-12-25  
-**Current Version:** `2.8.3` (`versionCode = 112`)  
+**Current Version:** `2.8.6` (`versionCode = 114`)  
 **Canonical Application ID:** `com.codesmith.aetherplayer` (must remain unchanged across all builds to preserve in-place updates, permissions, and watch history)  
 **Namespace:** `com.aether.player`  
 **SDK Targets:** `minSdk = 26`, `compileSdk = 37` (minor 2), `targetSdk = 37`
@@ -26,7 +26,7 @@
   - `time-pos`, `duration`, `eof-reached`, `video-params/aspect`, `video-params/rotate`, `width`, `height`, `aid`, and `sid` are observed continuously and asynchronously via `MPVLib` property flows.
   - `time-pos` is explicitly refreshed off the main thread on `MpvPlayerEvent.Seek` and `MpvPlayerEvent.PlaybackRestart`.
   - Chapter skips (`skipChapterBy` / `jumpToChapter`) immediately update `currentPositionSec`, `currentChapterIndex`, and `seekJumpSeq` so `ThickCapsuleSeekBar` clears any stale settle lock and moves without delay.
-  - `getPositionSeconds()`, `getDurationSeconds()`, `getEofReached()`, and `getVideoParamsSnapshot()` serve `@Volatile` cached values on the main thread and before `file-loaded`, eliminating `property not found` / `property unavailable` errors.
+  - `getPositionSeconds()`, `getDurationSeconds()`, `getPaused()`, `getEofReached()`, and `getVideoParamsSnapshot()` serve `@Volatile` cached values on the main thread and before `file-loaded`, and `rampVolumeToFactor`, `startRenderWatchdog`, `startAiGovernorLoop`, `logHwdecCurrentOnFileLoaded`, and `openSheet(INFO)` all run `MPVLib.getProperty*` strictly off the main thread (`Dispatchers.IO`).
 
 ---
 
@@ -57,18 +57,20 @@
 
 ## 4. Library, HUD & Thumbnail State
 - **Grid/List View Switching:** Persisted via DataStore (`UserPreferences.toggleLibraryViewMode()`) across `Folders`, `Series`, and `All Videos` (`chunked(2)` rows with `12.dp` spacing in Grid mode).
-- **Library Bottom Padding:** `LibraryContentPane` (root Library + folder/series detail views) uses tightened `PaddingValues(bottom = 84.dp)` so the final card clears the floating bottom nav bar and Play FAB cleanly without excessive gap.
+- **Library Bottom Padding (No Double Space):** Parent `Scaffold` applies `Modifier.padding(innerPadding)` (accounting for bottom nav bar + system nav bar); `LibraryContentPane` uses `PaddingValues(top = 8.dp, bottom = 16.dp)` and `MusicContentPane` uses `PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp)` with zero duplicate bottom spacer.
+- **120Hz Compose Smoothness:** `@Immutable` across UI models (`VideoItem`, `FolderGroup`, `SeriesGroup`, `MusicGroup`, `LibraryUiState`, `PlayerUiState`); stable `key` + `contentType` across Library, Music, Vault, Network, Queue, Chapters, Bookmarks, and Lyrics lists; zero heavy per-item `shadow()`/`blur()` in scrolling lists; pre-formatted strings on `Dispatchers.IO`.
 - **Thumbnail Caching:** Coil 25% memory cache + 100 MiB disk cache, `crossfade(false)`, `Precision.INEXACT`, stable `memoryCacheKey`/`diskCacheKey`, and `readyVersion` merged into thumbnail loaders to prevent pop-in/flicker.
 - **Player HUD:** Center transport controls anchored at full-screen `Alignment.Center`; chapter bar docked inside bottom `Column` above seek bar with `10.dp` spacing; dynamic subtitle lift (`sub-margin-y`) when HUD is visible.
 
 ---
 
 ## 5. Build, Persistent Signing & GitHub Releases
-- **Canonical Versioning:** Single source of truth in `app/build.gradle.kts` (`versionCode = 112`, `versionName = "2.8.3"`). No `GITHUB_RUN_NUMBER` / `v2.2.x` overrides.
+- **Canonical Versioning:** Single source of truth in `app/build.gradle.kts` (`versionCode = 114`, `versionName = "2.8.6"`). No `GITHUB_RUN_NUMBER` / `v2.2.x` overrides.
 - **Signing (`signingConfigs.release`):** Reads `KEYSTORE_PATH`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` from environment variables (with backward-compatible fallback to `RELEASE_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`, and deterministic `app/aether-sideload.jks` fallback for local/unconfigured builds).
 - **CI Workflow (`.github/workflows/build-apk.yml`):**
+  - Triggers releases strictly on `v*` tag pushes (plus manual `workflow_dispatch`) so regular `main` commits do not create duplicate releases.
   - Decodes persistent keystore from `secrets.KEYSTORE_BASE64` (fallback `secrets.SIGNING_KEYSTORE_BASE64`).
   - Runs `./gradlew testDebugUnitTest --stacktrace` and `./gradlew assembleRelease --stacktrace`.
   - Reads `versionCode`/`versionName` directly from `app/build.gradle.kts`.
   - Uploads release APK as `AetherPlayer-v${VERSION_NAME}-release.apk` with `--latest`.
-- **In-App Updater (`AppUpdater.kt`):** Compares both `versionCode` and semantic `versionName` against GitHub `releases/latest` and prioritizes `AetherPlayer-v*-release.apk` assets.
+- **In-App Updater (`AppUpdater.kt`):** Compares both `versionCode` and semantic `versionName` against GitHub `releases/latest` and matches `AetherPlayer-v*-release.apk`, `AetherPlayer-release.apk`, or any `.apk` asset.

@@ -552,7 +552,6 @@ private fun LibraryContentPane(
 
     val showFolders = subViewTitle == null && state.activeTab == LibraryTab.FOLDERS && state.searchQuery.isBlank()
     val showSeries = subViewTitle == null && state.activeTab == LibraryTab.SERIES && state.searchQuery.isBlank()
-    val hasFab = subViewTitle == null && (state.continueWatching.isNotEmpty() || state.videos.isNotEmpty())
     val isGridView = state.viewMode == LibraryViewMode.POSTER_GRID
     val gridFolderRows = remember(state.folders, isGridView) {
         if (isGridView) state.folders.chunked(2) else emptyList()
@@ -584,7 +583,7 @@ private fun LibraryContentPane(
             state = activeListState,
             reverseLayout = false,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 84.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(if (isGridView) 12.dp else 10.dp),
         ) {
             if (subViewTitle == null && state.searchQuery.isBlank() && state.continueWatching.isNotEmpty()) {
@@ -806,7 +805,7 @@ private fun MusicContentPane(
             state = activeMusicListState,
             reverseLayout = false,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             when {

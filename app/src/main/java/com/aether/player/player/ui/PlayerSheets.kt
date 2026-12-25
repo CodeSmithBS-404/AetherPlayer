@@ -794,7 +794,7 @@ fun VideoQueueSheet(
                 Text("No items in queue.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(16.dp))
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    itemsIndexed(queue, key = { idx, v -> "${idx}_${v.mediaKey}" }) { idx, item ->
+                    itemsIndexed(queue, key = { idx, v -> "${idx}_${v.mediaKey}" }, contentType = { _, _ -> "queue_video" }) { idx, item ->
                         val isCurrent = item.mediaKey == currentMediaKey
                         Row(
                             modifier = Modifier
@@ -1032,7 +1032,7 @@ fun ChapterAndBookmarksSheet(
                     Text("No embedded chapters found.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(20.dp))
                 } else {
                     LazyColumn {
-                        items(chapters, key = { it.index }) { chapter ->
+                        items(chapters, key = { it.index }, contentType = { "chapter" }) { chapter ->
                             val isCurrent = chapter.index == currentChapterIndex
                             Row(
                                 modifier = Modifier
@@ -1056,7 +1056,7 @@ fun ChapterAndBookmarksSheet(
                     Text("Tap the bookmark icon above to save favorite timestamps.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(20.dp))
                 } else {
                     LazyColumn {
-                        items(bookmarks, key = { it.id }) { bm ->
+                        items(bookmarks, key = { it.id }, contentType = { "bookmark" }) { bm ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().clickable { onSelectBookmark(bm) }.padding(horizontal = 20.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,

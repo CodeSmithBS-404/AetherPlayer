@@ -97,6 +97,8 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     @Volatile private var cachedPositionSec: Double = 0.0
     @Volatile private var cachedDurationSec: Double = 0.0
     @Volatile private var cachedEofReached: Boolean = false
+    @Volatile private var cachedPaused: Boolean = true
+    @Volatile private var cachedVolume: Int = 100
     @Volatile private var cachedVideoWidth: Int = 0
     @Volatile private var cachedVideoHeight: Int = 0
     @Volatile private var cachedVideoAspect: Float = 0f
@@ -848,9 +850,11 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
             // Briefly silence entry volume on video loads; PlaybackRestart fades curtain & ramps volume over 150ms
             if (requireSurface) {
                 entryVolumeMuteActive = true
+                cachedVolume = 0
                 instance.setPropertyInt("volume", 0)
             } else {
                 entryVolumeMuteActive = false
+                cachedVolume = currentBoostVolume
                 instance.setPropertyInt("volume", currentBoostVolume)
             }
             // Set start option natively BEFORE loadfile so libmpv decodes directly at saved timestamp with zero jump
@@ -887,6 +891,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
                 if (isDestroyedFlag.get() || !isInitializedFlag.get()) return
                 val frac = (currentStep.toFloat() / steps).coerceIn(0f, 1f)
                 val vol = (targetVol * frac).toInt().coerceIn(0, 200)
+                cachedVolume = vol
                 withLiveEngine { it.setPropertyInt("volume", vol) }
                 if (currentStep < steps) {
                     currentStep++
@@ -903,7 +908,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     /** Smoothly ramps audio volume from current to target factor over [durationMs] to prevent clicks/pops. */
     fun rampVolumeToFactor(targetFactor: Float, durationMs: Long = 120L, onComplete: (() -> Unit)? = null) {
         val targetVol = (currentBoostVolume * targetFactor.coerceIn(0f, 1f)).toInt().coerceIn(0, 200)
-        val startVol = withLiveEngine { it.getPropertyInt("volume") } ?: currentBoostVolume
+        val startVol = cachedVolume
         if (startVol == targetVol) {
             onComplete?.invoke()
             return
@@ -917,6 +922,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
                 if (isDestroyedFlag.get() || !isInitializedFlag.get()) return
                 val frac = (currentStep.toFloat() / steps).coerceIn(0f, 1f)
                 val vol = (startVol + (targetVol - startVol) * frac).toInt().coerceIn(0, 200)
+                cachedVolume = vol
                 withLiveEngine { it.setPropertyInt("volume", vol) }
                 if (currentStep < steps) {
                     currentStep++
@@ -1099,6 +1105,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     suspend fun setBoostVolume(percent: Int) {
         val clamped = percent.coerceIn(100, 200)
         currentBoostVolume = clamped
+        cachedVolume = clamped
         withLiveEngine {
             it.setPropertyString("mute", "no")
             it.setPropertyInt("volume", clamped)
@@ -1252,7 +1259,13 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         }
         return withLiveEngine { it.getPropertyDouble("duration") }?.also { if (it > 0.0) cachedDurationSec = it } ?: cachedDurationSec
     }
-    fun getPaused(): Boolean = withLiveEngine { it.getPropertyBoolean("pause") } ?: true
+    fun updateObservedPaused(paused: Boolean) { cachedPaused = paused }
+    fun getPaused(): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper() || !fileLoadedForCurrentMedia) {
+            return cachedPaused
+        }
+        return withLiveEngine { it.getPropertyBoolean("pause") }?.also { cachedPaused = it } ?: cachedPaused
+    }
     fun updateObservedAudioTrackId(raw: String?) { cachedSelectedAudioTrackId = parseTrackId(raw) }
     fun updateObservedSubTrackId(raw: String?) { cachedSelectedSubTrackId = parseTrackId(raw) }
     fun getSelectedAudioTrackId(): Int? = cachedSelectedAudioTrackId ?: parseTrackId(withLiveEngine { it.getPropertyString("aid") })
@@ -1270,6 +1283,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
 
     fun setVolumeDuckScale(factor: Float) {
         val target = (currentBoostVolume * factor).toInt().coerceIn(0, 200)
+        cachedVolume = target
         withLiveEngine { it.setPropertyInt("volume", target) }
     }
 

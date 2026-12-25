@@ -2,8 +2,8 @@ name: Build & Release APK
 
 on:
   push:
-    branches:
-      - main
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
@@ -118,7 +118,6 @@ jobs:
             gh release create "$TAG" "$APK_NAME" \
               --title "AetherPlayer ${TAG}" \
               --latest \
-              --target main \
               --notes "$NOTES"
           fi
 
