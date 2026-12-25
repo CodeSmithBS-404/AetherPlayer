@@ -1,15 +1,20 @@
 package com.aether.player.player
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.PowerManager
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -19,6 +24,8 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.aether.player.AetherApplication
 import com.aether.player.MainActivity
+import com.aether.player.R
+import com.aether.player.core.model.BackgroundPlayMode
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -31,12 +38,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * Compliant Foreground [MediaSessionService] respecting strict media classification:
- * - **Video (`isAudioOnly == false`):** Only runs in background when explicitly armed via the
- *   player HUD Background Play button (`isManualBgPlayArmed == true`). If the screen turns off
- *   or app goes to background without manual arming, playback pauses immediately.
- * - **Music / Audio (`isAudioOnly == true`):** Auto-continues cleanly with lock-screen and
- *   Bluetooth AVRCP controls.
+ * MX Player–style Foreground [MediaSessionService] owning background playback lifetime:
+ * - Explicitly calls `startForeground(..., FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)` immediately
+ *   when entering background so Android 14–17 NEVER kills or stops background audio.
+ * - Rich notification controls: Previous, Rewind 10s, Play/Pause, Forward 10s, Next, Close (X).
+ * - Tapping the notification re-opens `PlayerActivity` for background video OR `MainActivity` for music.
+ * - Cleanly releases `PARTIAL_WAKE_LOCK` on pause, pauses on calls & headphone unplug, and auto-stops after idle.
  */
 class AetherPlaybackService : MediaSessionService() {
 
@@ -48,6 +55,7 @@ class AetherPlaybackService : MediaSessionService() {
     private var audioManager: AudioManager? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private var receiversRegistered = false
+    private var isForegroundPosted = false
 
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         val engine = PlayerSessionHolder.getEngineOrNull() ?: return@OnAudioFocusChangeListener
@@ -56,6 +64,7 @@ class AetherPlaybackService : MediaSessionService() {
                 serviceScope.launch { engine.setPaused(true) }
                 PlayerSessionHolder.updatePlaying(false)
                 releaseWakeLock()
+                updateNotificationIfForeground()
                 playerBridge?.invalidate()
                 scheduleIdleShutdown()
             }
@@ -72,6 +81,7 @@ class AetherPlaybackService : MediaSessionService() {
                         PlayerSessionHolder.getEngineOrNull()?.setPaused(true)
                         PlayerSessionHolder.updatePlaying(false)
                         releaseWakeLock()
+                        updateNotificationIfForeground()
                         playerBridge?.invalidate()
                         scheduleIdleShutdown()
                     }
@@ -80,7 +90,7 @@ class AetherPlaybackService : MediaSessionService() {
                     serviceScope.launch {
                         val prefs = (application as AetherApplication).userPreferences
                         val mode = runCatching { prefs.settings.first().backgroundPlayMode }
-                            .getOrDefault(com.aether.player.core.model.BackgroundPlayMode.ALWAYS)
+                            .getOrDefault(BackgroundPlayMode.ALWAYS)
                         val action = PlayerSessionHolder.backgroundController.onScreenOff(
                             isPlaying = PlayerSessionHolder.isPlaying.value,
                             mode = mode,
@@ -90,12 +100,15 @@ class AetherPlaybackService : MediaSessionService() {
                             if (!PlayerSessionHolder.isAudioOnly.value) {
                                 PlayerSessionHolder.getEngineOrNull()?.enterZeroVideoMode()
                             }
+                            promoteToForeground()
                             requestAudioFocus()
                             acquireWakeLock()
                         } else {
                             PlayerSessionHolder.getEngineOrNull()?.setPaused(true)
                             PlayerSessionHolder.updatePlaying(false)
                             releaseWakeLock()
+                            if (isForegroundPosted) stopForeground(STOP_FOREGROUND_REMOVE)
+                            isForegroundPosted = false
                             stopSelf()
                         }
                         playerBridge?.invalidate()
@@ -107,6 +120,7 @@ class AetherPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        createNotificationChannel()
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = powerManager.newWakeLock(
@@ -117,18 +131,8 @@ class AetherPlaybackService : MediaSessionService() {
         val bridge = MpvSessionPlayerBridge()
         playerBridge = bridge
 
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val sessionActivity = PendingIntent.getActivity(
-            this,
-            0,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
         mediaSession = MediaSession.Builder(this, bridge)
-            .setSessionActivity(sessionActivity)
+            .setSessionActivity(buildContentPendingIntent())
             .build()
 
         registerReceivers()
@@ -139,7 +143,8 @@ class AetherPlaybackService : MediaSessionService() {
         when (intent?.action) {
             ACTION_ENTER_BG -> {
                 val allowed = PlayerSessionHolder.isAudioOnly.value ||
-                    PlayerSessionHolder.backgroundController.isManualBgPlayArmed
+                    PlayerSessionHolder.backgroundController.isManualBgPlayArmed ||
+                    PlayerSessionHolder.backgroundController.autoBgForSession
                 if (!allowed) {
                     stopSelf()
                     return START_NOT_STICKY
@@ -148,6 +153,8 @@ class AetherPlaybackService : MediaSessionService() {
                 if (!PlayerSessionHolder.isAudioOnly.value) {
                     PlayerSessionHolder.getEngineOrNull()?.enterZeroVideoMode()
                 }
+                // CRITICAL: Always promote to foreground immediately for Android 14–17 compliance!
+                promoteToForeground()
                 if (PlayerSessionHolder.isPlaying.value) {
                     requestAudioFocus()
                     acquireWakeLock()
@@ -157,12 +164,131 @@ class AetherPlaybackService : MediaSessionService() {
                 }
                 playerBridge?.invalidate()
             }
+            ACTION_TOGGLE_PLAY -> {
+                serviceScope.launch {
+                    val engine = PlayerSessionHolder.getEngineOrNull() ?: return@launch
+                    engine.togglePlayPause()
+                    val nowPlaying = !engine.getPaused()
+                    PlayerSessionHolder.updatePlaying(nowPlaying)
+                    updateNotificationIfForeground()
+                    playerBridge?.invalidate()
+                }
+            }
+            ACTION_REWIND_10 -> {
+                serviceScope.launch { PlayerSessionHolder.getEngineOrNull()?.seekRelative(-10.0) }
+            }
+            ACTION_FORWARD_10 -> {
+                serviceScope.launch { PlayerSessionHolder.getEngineOrNull()?.seekRelative(10.0) }
+            }
+            ACTION_PREV -> {
+                AudioQueueManager.playPrevious(this)
+                updateNotificationIfForeground()
+            }
+            ACTION_NEXT -> {
+                AudioQueueManager.playNext(this)
+                updateNotificationIfForeground()
+            }
             ACTION_STOP_SERVICE -> stopAndRelease()
         }
         return super.onStartCommand(intent, flags, startId)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+
+    private fun promoteToForeground() {
+        val notification = buildNotification()
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            isForegroundPosted = true
+        }
+    }
+
+    private fun updateNotificationIfForeground() {
+        if (!isForegroundPosted) return
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    private fun buildContentPendingIntent(): PendingIntent {
+        val isVideoBg = !PlayerSessionHolder.isAudioOnly.value && PlayerSessionHolder.activeMediaKey.value.isNotBlank()
+        val targetIntent = if (isVideoBg) {
+            Intent(this, PlayerActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(PlayerActivity.EXTRA_MEDIA_KEY, PlayerSessionHolder.activeMediaKey.value)
+                putExtra(PlayerActivity.EXTRA_URI, PlayerSessionHolder.activeUri.value)
+                putExtra(PlayerActivity.EXTRA_TITLE, PlayerSessionHolder.activeTitle.value)
+                putExtra(PlayerActivity.EXTRA_IS_VAULT, PlayerSessionHolder.isActiveVault.value)
+            }
+        } else {
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_EXPAND_AUDIO, true)
+            }
+        }
+        return PendingIntent.getActivity(
+            this,
+            100,
+            targetIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun actionPendingIntent(action: String, reqCode: Int): PendingIntent {
+        val i = Intent(this, AetherPlaybackService::class.java).apply { this.action = action }
+        return PendingIntent.getService(
+            this,
+            reqCode,
+            i,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun buildNotification(): Notification {
+        val playing = PlayerSessionHolder.isPlaying.value
+        val title = PlayerSessionHolder.activeTitle.value.ifBlank { "AetherPlayer" }
+        val isMusic = PlayerSessionHolder.isAudioOnly.value
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setContentTitle(title)
+            .setContentText(if (isMusic) "AetherPlayer Music" else "Background Audio · Video off")
+            .setContentIntent(buildContentPendingIntent())
+            .setDeleteIntent(actionPendingIntent(ACTION_STOP_SERVICE, 99))
+            .setOngoing(playing)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .addAction(android.R.drawable.ic_media_previous, "Previous", actionPendingIntent(ACTION_PREV, 1))
+            .addAction(android.R.drawable.ic_media_rew, "Rewind 10s", actionPendingIntent(ACTION_REWIND_10, 2))
+            .addAction(
+                if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                if (playing) "Pause" else "Play",
+                actionPendingIntent(ACTION_TOGGLE_PLAY, 3),
+            )
+            .addAction(android.R.drawable.ic_media_ff, "Forward 10s", actionPendingIntent(ACTION_FORWARD_10, 4))
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Close", actionPendingIntent(ACTION_STOP_SERVICE, 5))
+            .build()
+    }
+
+    private fun createNotificationChannel() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Background Playback",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Controls for background video audio & music playback"
+            setShowBadge(false)
+        }
+        nm.createNotificationChannel(channel)
+    }
 
     private fun observeSessionState() {
         serviceScope.launch {
@@ -177,11 +303,15 @@ class AetherPlaybackService : MediaSessionService() {
                         scheduleIdleShutdown()
                     }
                 }
+                updateNotificationIfForeground()
                 playerBridge?.invalidate()
             }
         }
         serviceScope.launch {
-            PlayerSessionHolder.activeTitle.collect { playerBridge?.invalidate() }
+            PlayerSessionHolder.activeTitle.collect {
+                updateNotificationIfForeground()
+                playerBridge?.invalidate()
+            }
         }
     }
 
@@ -247,7 +377,13 @@ class AetherPlaybackService : MediaSessionService() {
         idleStopJob?.cancel()
         releaseWakeLock()
         abandonAudioFocus()
+        PlayerSessionHolder.backgroundController.onExplicitStop()
         PlayerSessionHolder.releaseEngine()
+        AudioQueueManager.clear()
+        if (isForegroundPosted) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            isForegroundPosted = false
+        }
         stopSelf()
     }
 
@@ -265,6 +401,7 @@ class AetherPlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private inner class MpvSessionPlayerBridge : SimpleBasePlayer(android.os.Looper.getMainLooper()) {
 
         fun invalidate() { invalidateState() }
@@ -292,6 +429,8 @@ class AetherPlaybackService : MediaSessionService() {
                     Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
                     Player.COMMAND_SEEK_BACK,
                     Player.COMMAND_SEEK_FORWARD,
+                    Player.COMMAND_SEEK_TO_NEXT,
+                    Player.COMMAND_SEEK_TO_PREVIOUS,
                     Player.COMMAND_STOP,
                 )
                 .build()
@@ -311,6 +450,7 @@ class AetherPlaybackService : MediaSessionService() {
             serviceScope.launch {
                 engine?.setPaused(!playWhenReady)
                 PlayerSessionHolder.updatePlaying(playWhenReady && engine != null)
+                updateNotificationIfForeground()
                 invalidateState()
             }
             return Futures.immediateVoidFuture()
@@ -336,12 +476,22 @@ class AetherPlaybackService : MediaSessionService() {
     }
 
     companion object {
+        private const val CHANNEL_ID = "aether_bg_playback_v2"
+        private const val NOTIFICATION_ID = 4102
+
+        const val EXTRA_EXPAND_AUDIO = "extra_expand_audio"
         const val ACTION_ENTER_BG = "com.aether.player.action.ENTER_BACKGROUND_PLAY"
+        const val ACTION_TOGGLE_PLAY = "com.aether.player.action.TOGGLE_PLAY"
+        const val ACTION_REWIND_10 = "com.aether.player.action.REWIND_10"
+        const val ACTION_FORWARD_10 = "com.aether.player.action.FORWARD_10"
+        const val ACTION_PREV = "com.aether.player.action.PREV"
+        const val ACTION_NEXT = "com.aether.player.action.NEXT"
         const val ACTION_STOP_SERVICE = "com.aether.player.action.STOP_SERVICE"
 
         fun startBackgroundPlay(context: Context) {
             if (!PlayerSessionHolder.isAudioOnly.value &&
-                !PlayerSessionHolder.backgroundController.isManualBgPlayArmed
+                !PlayerSessionHolder.backgroundController.isManualBgPlayArmed &&
+                !PlayerSessionHolder.backgroundController.autoBgForSession
             ) {
                 return
             }
@@ -351,7 +501,7 @@ class AetherPlaybackService : MediaSessionService() {
             try {
                 ContextCompat.startForegroundService(context, intent)
             } catch (_: Exception) {
-                // Gracefully avoid ForegroundServiceStartNotAllowedException on Android 12–15
+                // Gracefully avoid ForegroundServiceStartNotAllowedException on Android 12–17
             }
         }
 

@@ -12,13 +12,12 @@ enum class BackgroundExitAction {
 }
 
 /**
- * Pure, unit-testable state machine enforcing strict background play rules:
- * - **Video (`isAudioOnly == false`):** STRICTLY manual. `isManualBgPlayArmed` starts `false`
- *   on every video session and resets to `false` on return. Pressing Home, switching apps,
- *   or turning off the screen immediately pauses playback unless the user explicitly clicked
- *   the Background Play button.
- * - **Music/Audio (`isAudioOnly == true`):** Automatically continues playing in the background
- *   whenever the user switches apps or locks the screen (unless globally disabled).
+ * Pure, unit-testable state machine enforcing strict MX Player–style background play rules:
+ * - **Video (`isAudioOnly == false`):** Strictly manual by default (`isManualBgPlayArmed = false`).
+ *   - Tapping the Headphones button arms background play (`armManualBackgroundPlay()`).
+ *   - Long-pressing the Headphones button toggles `autoBgForSession` ("Stay in Background on Home/Screen-Off").
+ *   - Otherwise pressing Home, switching apps, or locking the screen pauses playback cleanly.
+ * - **Music/Audio (`isAudioOnly == true`):** Automatically continues playing in the background.
  */
 class BackgroundPlayController {
 
@@ -28,12 +27,17 @@ class BackgroundPlayController {
     var isManualBgPlayArmed: Boolean = false
         private set
 
+    /** Session-scoped toggle activated by long-pressing the Headphones button. */
+    var autoBgForSession: Boolean = false
+        private set
+
     var isBackgroundServiceActive: Boolean = false
         private set
 
     fun onNewSession(audioOnly: Boolean) {
         isAudioOnly = audioOnly
         isManualBgPlayArmed = false
+        autoBgForSession = false
         isBackgroundServiceActive = false
     }
 
@@ -54,9 +58,25 @@ class BackgroundPlayController {
         return true
     }
 
+    /** Called on long-press of the Headphones button for the current video session. */
+    fun toggleAutoBgForSession(): Boolean {
+        autoBgForSession = !autoBgForSession
+        if (autoBgForSession) {
+            isManualBgPlayArmed = true
+        }
+        return autoBgForSession
+    }
+
     /** Called when the user returns to the foreground player screen. */
     fun onReturnToForeground() {
+        isManualBgPlayArmed = autoBgForSession
+        isBackgroundServiceActive = false
+    }
+
+    /** Called when user explicitly closes playback via notification X or mini-player Close. */
+    fun onExplicitStop() {
         isManualBgPlayArmed = false
+        autoBgForSession = false
         isBackgroundServiceActive = false
     }
 
@@ -79,8 +99,8 @@ class BackgroundPlayController {
             }
         }
 
-        // Video: strictly manual! Never auto-continue unless explicitly armed.
-        return if (isManualBgPlayArmed) {
+        // Video: strictly manual unless single-tap armed OR long-press autoBgForSession toggled!
+        return if (isManualBgPlayArmed || autoBgForSession) {
             isBackgroundServiceActive = true
             BackgroundExitAction.CONTINUE_BACKGROUND_AUDIO
         } else {

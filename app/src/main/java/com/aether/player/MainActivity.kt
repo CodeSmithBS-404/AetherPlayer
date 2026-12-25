@@ -14,13 +14,12 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aether.player.core.model.AppSettings
+import com.aether.player.player.AetherPlaybackService
+import com.aether.player.player.AudioQueueManager
 import com.aether.player.ui.navigation.AetherNavHost
 import com.aether.player.ui.navigation.ExternalPlaybackRequest
 import com.aether.player.ui.theme.AetherTheme
 
-/**
- * Extends [FragmentActivity] so AndroidX `BiometricPrompt` works seamlessly inside the Private Vault.
- */
 class MainActivity : FragmentActivity() {
 
     private var externalRequest by mutableStateOf<ExternalPlaybackRequest?>(null)
@@ -34,7 +33,7 @@ class MainActivity : FragmentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
 
-        handleViewIntent(intent)
+        handleIncomingIntent(intent)
 
         val prefs = (application as AetherApplication).userPreferences
 
@@ -52,11 +51,16 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleViewIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleViewIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_VIEW) return
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(AetherPlaybackService.EXTRA_EXPAND_AUDIO, false)) {
+            AudioQueueManager.expandFullPlayer()
+            return
+        }
+        if (intent.action != Intent.ACTION_VIEW) return
         val uri: Uri = intent.data ?: return
         val title = resolveDisplayName(uri)
         externalRequest = ExternalPlaybackRequest(uri = uri.toString(), title = title)

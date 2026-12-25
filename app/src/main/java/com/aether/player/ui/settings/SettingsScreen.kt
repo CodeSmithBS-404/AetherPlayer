@@ -371,7 +371,28 @@ fun SettingsScreen(
 
             // Audio & Bluetooth Lip-Sync Profiles
             item {
-                SettingsSection("Audio & Bluetooth Lip-Sync") {
+                SettingsSection("Studio Audio DSP & Bluetooth Lip-Sync") {
+                    Text("Studio DSP Preset (SoX 20-bit + Brickwall Limiter)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(com.aether.player.core.model.AudioDspPreset.entries) { preset ->
+                            FilterChip(
+                                selected = settings.audioDspPreset == preset,
+                                onClick = { scope.launch { prefs.setAudioDspPreset(preset) } },
+                                label = { Text(preset.label) },
+                            )
+                        }
+                    }
+                    Text(settings.audioDspPreset.subtitle, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp))
+                    Text("Render Profile (Auto Watchdog)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("auto" to "Auto (Fastest)", "gpu_copy_fallback" to "Compat (gpu+copy)")) { (id, label) ->
+                            FilterChip(
+                                selected = settings.renderProfile == id,
+                                onClick = { scope.launch { prefs.setRenderProfile(id) } },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
                     Text("Audio Output Backend", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         AudioOutputMode.entries.forEach { mode ->

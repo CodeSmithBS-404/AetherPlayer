@@ -5,54 +5,61 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- ALL artwork strictly inside safe zone x=[24..84], y=[24..84] (~56dp optical size) -->
 
-    <!-- Outer luminous prism A / play-wing left facet -->
-    <path android:pathData="M54,23 L29,78 L42,78 L54,48 Z">
+    <!-- Left folded wing facet of prism "A" (electric cyan -> indigo) -->
+    <path android:pathData="M54,26 L30,78 L42.5,78 L54,50 Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:startX="30"
-                android:startY="24"
+                android:startY="26"
                 android:endX="54"
                 android:endY="78"
                 android:type="linear">
-                <item android:color="#FF00E5FF" android:offset="0" />
-                <item android:color="#FF2979FF" android:offset="1" />
+                <item android:color="#FF22D3EE" android:offset="0" />
+                <item android:color="#FF6366F1" android:offset="1" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Outer luminous prism A / play-wing right facet -->
-    <path android:pathData="M54,23 L79,78 L66,78 L54,48 Z">
+    <!-- Right folded wing facet of prism "A" (indigo -> violet) -->
+    <path android:pathData="M54,26 L78,78 L65.5,78 L54,50 Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:startX="54"
-                android:startY="24"
+                android:startY="26"
                 android:endX="78"
                 android:endY="78"
                 android:type="linear">
-                <item android:color="#FF00E5FF" android:offset="0" />
-                <item android:color="#FF7C4DFF" android:offset="1" />
+                <item android:color="#FF22D3EE" android:offset="0" />
+                <item android:color="#FF6366F1" android:offset="0.52" />
+                <item android:color="#FFA855F7" android:offset="1" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Center glowing cinema play prism -->
-    <path android:pathData="M48,57 L64,66.5 L48,76 Z">
+    <!-- Lower inner cross-prism shadow wing for 3D folded look -->
+    <path
+        android:fillColor="#380B1020"
+        android:pathData="M42.5,78 L54,50 L58,60 L48,78 Z" />
+
+    <!-- Crisp luminous play-prism triangle nestled inside the A -->
+    <path android:pathData="M48.5,58 L63.5,67 L48.5,76 Z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:startX="48"
-                android:startY="57"
-                android:endX="64"
+                android:startX="48.5"
+                android:startY="58"
+                android:endX="63.5"
                 android:endY="76"
                 android:type="linear">
                 <item android:color="#FFFFFFFF" android:offset="0" />
-                <item android:color="#FF80F2FF" android:offset="1" />
+                <item android:color="#FFA5F3FC" android:offset="1" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Top apex glint -->
+    <!-- Clean upper highlight facet -->
     <path
-        android:fillColor="#88FFFFFF"
-        android:pathData="M54,23 L58,31 L54,36 L50,31 Z" />
+        android:fillColor="#66FFFFFF"
+        android:pathData="M54,26 L57.8,35 L54,41 L50.2,35 Z" />
 </vector>

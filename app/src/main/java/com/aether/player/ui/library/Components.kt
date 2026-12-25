@@ -20,16 +20,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,10 +60,10 @@ import com.aether.player.ui.theme.OledBorder
 import com.aether.player.ui.theme.OledSurfaceContainer
 import com.aether.player.ui.theme.OledSurfaceHigh
 
-private val CardShape = RoundedCornerShape(14.dp)
-private val ThumbShape = RoundedCornerShape(10.dp)
+private val CardShape = RoundedCornerShape(16.dp)
+private val ThumbShape = RoundedCornerShape(14.dp)
 private val FolderThumbShape = RoundedCornerShape(12.dp)
-private val BadgeShape = RoundedCornerShape(5.dp)
+private val BadgeShape = RoundedCornerShape(6.dp)
 
 @Composable
 fun MetadataBadge(
@@ -64,14 +71,13 @@ fun MetadataBadge(
     modifier: Modifier = Modifier,
     accent: Boolean = false,
 ) {
-    val bg = if (accent) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color(0x99000000)
-    val fg = if (accent) MaterialTheme.colorScheme.primary else Color(0xFFE6EDF5)
+    val bg = if (accent) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color(0x99080B12)
+    val fg = if (accent) MaterialTheme.colorScheme.primary else Color(0xFFE2E8F0)
     Box(
         modifier = modifier
             .clip(BadgeShape)
             .background(bg)
-            .border(0.5.dp, if (accent) fg.copy(alpha = 0.4f) else OledBorder, BadgeShape)
-            .padding(horizontal = 5.dp, vertical = 2.dp),
+            .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         Text(
             text = text,
@@ -88,95 +94,50 @@ fun ContinueWatchingCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val request = remember(video.contentUri, video.positionMs, video.isAudioOnly) {
+    val thumbMs = remember(video.positionMs, video.durationMs) {
+        if (video.positionMs > 2000L) video.positionMs else (video.durationMs * 0.18).toLong().coerceAtLeast(3000L)
+    }
+    val request = remember(video.contentUri, thumbMs, video.isAudioOnly) {
         ImageRequest.Builder(context)
             .data(video.contentUri)
-            .size(320, 180)
+            .size(400, 225)
             .bitmapConfig(Bitmap.Config.RGB_565)
             .crossfade(false)
-            .apply {
-                if (!video.isAudioOnly) videoFrameMillis(video.positionMs.coerceAtLeast(3000L))
-            }
+            .apply { if (!video.isAudioOnly) videoFrameMillis(thumbMs) }
             .build()
     }
 
     Column(
         modifier = modifier
-            .width(210.dp)
+            .width(236.dp)
             .clip(CardShape)
             .background(OledSurfaceContainer)
             .border(0.5.dp, OledBorder, CardShape)
             .clickable(onClick = onClick),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-                .background(OledSurfaceHigh),
-        ) {
+        Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(OledSurfaceHigh)) {
             if (video.isAudioOnly) {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = video.title,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(40.dp).align(Alignment.Center),
-                )
+                Icon(Icons.Rounded.MusicNote, video.title, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(42.dp).align(Alignment.Center))
             } else {
-                AsyncImage(
-                    model = request,
-                    contentDescription = video.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                AsyncImage(model = request, contentDescription = video.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+            Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(colors = listOf(Color.Transparent, Color(0xD9000000)), startY = 80f)))
+            Row(modifier = Modifier.align(Alignment.TopStart).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (video.resolutionBadge.isNotEmpty()) MetadataBadge(video.resolutionBadge, accent = video.is4K || video.isAudioOnly)
+                if (video.extension.isNotEmpty()) MetadataBadge(video.extension)
             }
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color(0xCC000000)),
-                            startY = 80f,
-                        ),
-                    ),
-            )
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(7.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (video.resolutionBadge.isNotEmpty()) {
-                    MetadataBadge(text = video.resolutionBadge, accent = video.is4K || video.isAudioOnly)
-                }
-                if (video.extension.isNotEmpty()) {
-                    MetadataBadge(text = video.extension)
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x99000000))
-                    .border(0.75.dp, Color(0x55FFFFFF), CircleShape),
+                modifier = Modifier.align(Alignment.Center).size(38.dp).clip(CircleShape).background(Color(0x99000000)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.PlayArrow, "Resume", tint = Color.White, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.PlayArrow, "Resume", tint = Color.White, modifier = Modifier.size(22.dp))
             }
-            Text(
-                text = video.remainingLabel,
-                style = MaterialTheme.typography.labelSmall.copy(color = Color.White),
-                modifier = Modifier.align(Alignment.BottomEnd).padding(horizontal = 7.dp, vertical = 6.dp),
-            )
-            Box(
-                modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color(0x55FFFFFF)),
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxWidth(video.progressFraction).height(3.dp).background(MaterialTheme.colorScheme.primary),
-                )
+            Text(video.remainingLabel, style = MaterialTheme.typography.labelSmall.copy(color = Color.White), modifier = Modifier.align(Alignment.BottomEnd).padding(horizontal = 8.dp, vertical = 7.dp))
+            Box(modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color(0x3DFFFFFF))) {
+                Box(modifier = Modifier.fillMaxWidth(video.progressFraction).height(3.dp).background(MaterialTheme.colorScheme.primary))
             }
         }
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
             Text(video.cleanTitle.ifBlank { video.title }, style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(2.dp))
             Text(video.folderName, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -188,16 +149,24 @@ fun ContinueWatchingCard(
 fun VideoListItem(
     video: VideoItem,
     onClick: () -> Unit,
+    onPlayAsAudio: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null,
+    onFileInfo: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val request = remember(video.contentUri, video.positionMs) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val thumbMs = remember(video.positionMs, video.durationMs) {
+        if (video.positionMs > 2000L) video.positionMs else (video.durationMs * 0.18).toLong().coerceAtLeast(3000L)
+    }
+    val request = remember(video.contentUri, thumbMs) {
         ImageRequest.Builder(context)
             .data(video.contentUri)
             .size(320, 180)
             .bitmapConfig(Bitmap.Config.RGB_565)
             .crossfade(false)
-            .videoFrameMillis(if (video.positionMs > 2000L) video.positionMs else 3000L)
+            .videoFrameMillis(thumbMs)
             .build()
     }
 
@@ -211,68 +180,120 @@ fun VideoListItem(
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier.width(124.dp).aspectRatio(16f / 9f).clip(ThumbShape).background(OledSurfaceHigh),
-        ) {
-            AsyncImage(
-                model = request,
-                contentDescription = video.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+        Box(modifier = Modifier.width(128.dp).aspectRatio(16f / 9f).clip(ThumbShape).background(OledSurfaceHigh)) {
+            AsyncImage(model = request, contentDescription = video.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(5.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0xCC000000))
-                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xCC000000)).padding(horizontal = 5.dp, vertical = 1.dp),
             ) {
-                Text(video.formattedDuration, style = MaterialTheme.typography.labelSmall.copy(color = Color.White))
+                Text(video.formattedDuration, style = MaterialTheme.typography.labelSmall.copy(color = Color.White, fontFeatureSettings = "tnum"))
             }
             if (video.progressFraction > 0.02f) {
-                Box(modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color(0x55FFFFFF))) {
+                Box(modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color(0x40FFFFFF))) {
                     Box(modifier = Modifier.fillMaxWidth(video.progressFraction).height(3.dp).background(MaterialTheme.colorScheme.primary))
                 }
             }
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(video.cleanTitle.ifBlank { video.title }, style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(video.cleanTitle.ifBlank { video.title }, style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.5.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (video.resolutionBadge.isNotEmpty()) {
-                    MetadataBadge(text = video.resolutionBadge, accent = video.is4K)
-                }
-                if (video.extension.isNotEmpty()) {
-                    MetadataBadge(text = video.extension)
-                }
-                Text(video.formattedSize, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp), maxLines = 1)
+                if (video.resolutionBadge.isNotEmpty()) MetadataBadge(video.resolutionBadge, accent = video.is4K)
+                if (video.extension.isNotEmpty()) MetadataBadge(video.extension)
+                Text(video.formattedSize, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp), maxLines = 1)
+            }
+        }
+        Box {
+            IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.MoreVert, "More actions", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            }
+            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }, containerColor = OledSurfaceHigh) {
+                DropdownMenuItem(text = { Text("Play") }, onClick = { menuExpanded = false; onClick() })
+                onPlayAsAudio?.let { cb -> DropdownMenuItem(text = { Text("Play as Audio") }, onClick = { menuExpanded = false; cb() }) }
+                onAddToQueue?.let { cb -> DropdownMenuItem(text = { Text("Add to Queue") }, onClick = { menuExpanded = false; cb() }) }
+                onFileInfo?.let { cb -> DropdownMenuItem(text = { Text("File Info") }, onClick = { menuExpanded = false; cb() }) }
+                onDelete?.let { cb -> DropdownMenuItem(text = { Text("Delete", color = Color(0xFFF43F5E)) }, onClick = { menuExpanded = false; cb() }) }
             }
         }
     }
 }
 
 @Composable
-fun MusicListItem(
-    track: VideoItem,
+fun VideoPosterGridCard(
+    video: VideoItem,
     onClick: () -> Unit,
+    onPlayAsAudio: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null,
+    onFileInfo: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    val context = LocalContext.current
+    var menuExpanded by remember { mutableStateOf(false) }
+    val thumbMs = remember(video.positionMs, video.durationMs) {
+        if (video.positionMs > 2000L) video.positionMs else (video.durationMs * 0.18).toLong().coerceAtLeast(3000L)
+    }
+    val request = remember(video.contentUri, thumbMs) {
+        ImageRequest.Builder(context)
+            .data(video.contentUri)
+            .size(320, 180)
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            .crossfade(false)
+            .videoFrameMillis(thumbMs)
+            .build()
+    }
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(CardShape)
             .background(OledSurfaceContainer)
             .border(0.5.dp, OledBorder, CardShape)
-            .clickable(onClick = onClick)
-            .padding(10.dp),
+            .clickable(onClick = onClick),
+    ) {
+        Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 10f).background(OledSurfaceHigh)) {
+            AsyncImage(model = request, contentDescription = video.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            if (video.resolutionBadge.isNotEmpty()) {
+                MetadataBadge(video.resolutionBadge, accent = video.is4K, modifier = Modifier.align(Alignment.TopStart).padding(6.dp))
+            }
+            Box(
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xCC000000)).padding(horizontal = 5.dp, vertical = 1.dp),
+            ) {
+                Text(video.formattedDuration, style = MaterialTheme.typography.labelSmall.copy(color = Color.White, fontFeatureSettings = "tnum"))
+            }
+            if (video.progressFraction > 0.02f) {
+                Box(modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color(0x40FFFFFF))) {
+                    Box(modifier = Modifier.fillMaxWidth(video.progressFraction).height(3.dp).background(MaterialTheme.colorScheme.primary))
+                }
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, top = 7.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(video.cleanTitle.ifBlank { video.title }, style = MaterialTheme.typography.titleMedium.copy(fontSize = 12.5.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(video.formattedSize, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 10.5.sp), maxLines = 1)
+            }
+            Box {
+                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.MoreVert, "More", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                }
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }, containerColor = OledSurfaceHigh) {
+                    DropdownMenuItem(text = { Text("Play") }, onClick = { menuExpanded = false; onClick() })
+                    onPlayAsAudio?.let { cb -> DropdownMenuItem(text = { Text("Play as Audio") }, onClick = { menuExpanded = false; cb() }) }
+                    onAddToQueue?.let { cb -> DropdownMenuItem(text = { Text("Add to Queue") }, onClick = { menuExpanded = false; cb() }) }
+                    onFileInfo?.let { cb -> DropdownMenuItem(text = { Text("File Info") }, onClick = { menuExpanded = false; cb() }) }
+                    onDelete?.let { cb -> DropdownMenuItem(text = { Text("Delete", color = Color(0xFFF43F5E)) }, onClick = { menuExpanded = false; cb() }) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MusicListItem(track: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier.fillMaxWidth().clip(CardShape).background(OledSurfaceContainer).border(0.5.dp, OledBorder, CardShape).clickable(onClick = onClick).padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier.size(48.dp).clip(FolderThumbShape).background(OledSurfaceHigh),
-            contentAlignment = Alignment.Center,
-        ) {
+        Box(modifier = Modifier.size(48.dp).clip(FolderThumbShape).background(OledSurfaceHigh), contentAlignment = Alignment.Center) {
             Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
         }
         Spacer(Modifier.width(12.dp))
@@ -280,13 +301,8 @@ fun MusicListItem(
             Text(track.cleanTitle.ifBlank { track.title }, style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(3.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (track.extension.isNotEmpty()) MetadataBadge(text = track.extension, accent = track.extension == "FLAC" || track.extension == "WAV")
-                Text(
-                    text = if (track.artist.isNotEmpty()) track.artist else track.folderName,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (track.extension.isNotEmpty()) MetadataBadge(track.extension, accent = track.extension == "FLAC" || track.extension == "WAV")
+                Text(if (track.artist.isNotEmpty()) track.artist else track.folderName, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         Text(track.formattedDuration, style = MaterialTheme.typography.labelMedium.copy(color = Color(0xFFB4BFCF), fontFeatureSettings = "tnum"))
@@ -294,38 +310,18 @@ fun MusicListItem(
 }
 
 @Composable
-fun FolderListItem(
-    folder: FolderGroup,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+fun FolderListItem(folder: FolderGroup, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val request = remember(folder.previewUri) {
         folder.previewUri?.let { uri ->
-            ImageRequest.Builder(context)
-                .data(uri)
-                .size(160, 160)
-                .bitmapConfig(Bitmap.Config.RGB_565)
-                .crossfade(false)
-                .videoFrameMillis(2000L)
-                .build()
+            ImageRequest.Builder(context).data(uri).size(160, 160).bitmapConfig(Bitmap.Config.RGB_565).crossfade(false).videoFrameMillis(5000L).build()
         }
     }
-
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(CardShape)
-            .background(OledSurfaceContainer)
-            .border(0.5.dp, OledBorder, CardShape)
-            .clickable(onClick = onClick)
-            .padding(10.dp),
+        modifier = modifier.fillMaxWidth().clip(CardShape).background(OledSurfaceContainer).border(0.5.dp, OledBorder, CardShape).clickable(onClick = onClick).padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier.size(56.dp).clip(FolderThumbShape).background(OledSurfaceHigh),
-            contentAlignment = Alignment.Center,
-        ) {
+        Box(modifier = Modifier.size(56.dp).clip(FolderThumbShape).background(OledSurfaceHigh), contentAlignment = Alignment.Center) {
             if (request != null) {
                 AsyncImage(model = request, contentDescription = folder.folderName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 Box(modifier = Modifier.fillMaxSize().background(Color(0x66000000)))
@@ -342,36 +338,17 @@ fun FolderListItem(
 }
 
 @Composable
-fun PermissionRequestPane(
-    onGrantClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier.fillMaxSize().padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            modifier = Modifier.size(72.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)).border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
+fun PermissionRequestPane(onGrantClick: () -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier = modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(modifier = Modifier.size(72.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
             Icon(Icons.Rounded.VideoLibrary, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(34.dp))
         }
         Spacer(Modifier.height(20.dp))
         Text("Access Your Media Library", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
         Spacer(Modifier.height(10.dp))
-        Text(
-            "AetherPlayer scans your local videos and music offline with zero ads, zero tracking, and zero background battery drain.",
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center,
-        )
+        Text("AetherPlayer scans your local videos and music offline with zero ads, zero tracking, and zero background battery drain.", style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
         Spacer(Modifier.height(26.dp))
-        Button(
-            onClick = onGrantClick,
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
-            modifier = Modifier.height(48.dp),
-        ) {
+        Button(onClick = onGrantClick, shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary), modifier = Modifier.height(48.dp)) {
             Text("Allow Media Access", fontWeight = FontWeight.SemiBold)
         }
     }

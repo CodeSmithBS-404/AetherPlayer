@@ -32,12 +32,16 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.FilterChip
@@ -60,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -67,11 +72,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.video.videoFrameMillis
+import com.aether.player.core.model.QueueRepeatMode
 import com.aether.player.core.util.Formatters
 import com.aether.player.core.util.LrcParser
+import com.aether.player.player.AetherPlaybackEngine
+import com.aether.player.player.AetherPlaybackService
 import com.aether.player.player.AudioPlayerUiState
 import com.aether.player.player.AudioQueueManager
-import com.aether.player.player.PlayerSessionHolder
+import com.aether.player.player.PlayerActivity
 import com.aether.player.ui.theme.OledBlack
 import com.aether.player.ui.theme.OledBorder
 import com.aether.player.ui.theme.OledSurface
@@ -81,85 +93,123 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+/**
+ * Persistent Docked Mini-Player Bar shown for **BOTH** Music playback AND Background Video Audio.
+ * Tapping restores `PlayerActivity` (for background video) or expands the full Audio UI (for music).
+ */
 @Composable
 fun AudioMiniPlayerBar(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val queueState by AudioQueueManager.state.collectAsStateWithLifecycle()
-    val isPlaying by PlayerSessionHolder.isPlaying.collectAsStateWithLifecycle()
+    val isPlaying by AetherPlaybackEngine.isPlaying.collectAsStateWithLifecycle()
+    val isAudioOnly by AetherPlaybackEngine.isAudioOnly.collectAsStateWithLifecycle()
+    val isBgMode by AetherPlaybackEngine.isBackgroundMode.collectAsStateWithLifecycle()
+    val activeTitle by AetherPlaybackEngine.activeTitle.collectAsStateWithLifecycle()
+    val activeMediaKey by AetherPlaybackEngine.activeMediaKey.collectAsStateWithLifecycle()
+    val activeUri by AetherPlaybackEngine.activeUri.collectAsStateWithLifecycle()
+    val activeThumbUri by AetherPlaybackEngine.activeThumbUri.collectAsStateWithLifecycle()
+    val isVault by AetherPlaybackEngine.isActiveVault.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
-    val track = queueState.currentTrack ?: return
+    val isVideoBgActive = !isAudioOnly && isBgMode && activeMediaKey.isNotBlank()
+    val track = queueState.currentTrack
+    if (track == null && !isVideoBgActive) return
 
-    Row(
+    val displayTitle = if (isVideoBgActive) activeTitle else track!!.cleanTitle.ifBlank { track.title }
+    val displaySubtitle = if (isVideoBgActive) "Background Video · Tap to return" else track!!.artist.ifBlank { track.folderName }
+
+    // Lightweight progress fraction while mini-player is visible
+    var progress by remember { mutableDoubleStateOf(0.0) }
+    LaunchedEffect(activeMediaKey, isPlaying) {
+        while (isActive) {
+            val engine = AetherPlaybackEngine.getEngineOrNull()
+            if (engine != null && engine.isReady) {
+                val dur = engine.getDurationSeconds()
+                if (dur > 0.5) progress = (engine.getPositionSeconds() / dur).coerceIn(0.0, 1.0)
+            }
+            delay(1000L)
+        }
+    }
+
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xF2121620))
-            .border(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
-            .clickable { AudioQueueManager.expandFullPlayer() }
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                Icons.Rounded.MusicNote,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = track.cleanTitle.ifBlank { track.title },
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.5.sp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = track.artist.ifBlank { track.folderName },
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        IconButton(
-            onClick = {
-                scope.launch {
-                    val engine = PlayerSessionHolder.getEngineOrNull()
-                    if (engine != null) {
-                        engine.togglePlayPause()
-                        PlayerSessionHolder.updatePlaying(!isPlaying)
-                    }
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xF0151A26))
+            .border(0.5.dp, OledBorder, RoundedCornerShape(18.dp))
+            .clickable {
+                if (isVideoBgActive) {
+                    PlayerActivity.launchStream(
+                        context = context,
+                        uri = activeUri,
+                        title = activeTitle,
+                        isVault = isVault,
+                        mediaKey = activeMediaKey,
+                    )
+                } else {
+                    AudioQueueManager.expandFullPlayer()
                 }
             },
-            modifier = Modifier.size(36.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (isPlaying) "Pause" else "Play",
-                tint = Color.White,
-            )
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isVideoBgActive && activeThumbUri.isNotBlank()) {
+                    val req = remember(activeThumbUri) {
+                        ImageRequest.Builder(context).data(activeThumbUri).size(120, 120).crossfade(false).videoFrameMillis(5000L).build()
+                    }
+                    AsyncImage(model = req, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    Box(Modifier.fillMaxSize().background(Color(0x55000000)))
+                    Icon(Icons.Rounded.Headphones, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                } else {
+                    Icon(
+                        if (isVideoBgActive) Icons.Rounded.Headphones else Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(displayTitle, style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(displaySubtitle, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton(
+                onClick = {
+                    scope.launch {
+                        val engine = AetherPlaybackEngine.getEngineOrNull() ?: return@launch
+                        engine.togglePlayPause()
+                        AetherPlaybackEngine.updatePlaying(!isPlaying)
+                    }
+                },
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pause", tint = Color.White)
+            }
+            if (!isVideoBgActive && queueState.hasNext) {
+                IconButton(onClick = { AudioQueueManager.playNext(context) }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.SkipNext, "Next", tint = Color.White)
+                }
+            }
+            IconButton(onClick = { AetherPlaybackService.stop(context) }, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.Close, "Close", tint = Color(0xCCFFFFFF), modifier = Modifier.size(18.dp))
+            }
         }
-        IconButton(
-            onClick = { AudioQueueManager.playNext(context) },
-            enabled = queueState.hasNext,
-            modifier = Modifier.size(36.dp),
-        ) {
-            Icon(
-                Icons.Rounded.SkipNext,
-                contentDescription = "Next",
-                tint = if (queueState.hasNext) Color.White else Color.White.copy(alpha = 0.35f),
-            )
+        // Subtle progress hairline along bottom edge
+        Box(modifier = Modifier.fillMaxWidth().height(2.dp).background(Color(0x1FFFFFFF))) {
+            Box(modifier = Modifier.fillMaxWidth(progress.toFloat()).height(2.dp).background(MaterialTheme.colorScheme.primary))
         }
     }
 }
@@ -183,10 +233,7 @@ fun AudioPlayerOverlay(
         AudioPlayerFullScreen(
             queueState = queueState,
             onCollapse = { AudioQueueManager.collapseFullPlayer() },
-            onGoHome = {
-                AudioQueueManager.collapseFullPlayer()
-                onGoHome()
-            },
+            onGoHome = { AudioQueueManager.collapseFullPlayer(); onGoHome() },
         )
     }
 }
@@ -199,7 +246,7 @@ private fun AudioPlayerFullScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val isPlaying by PlayerSessionHolder.isPlaying.collectAsStateWithLifecycle()
+    val isPlaying by AetherPlaybackEngine.isPlaying.collectAsStateWithLifecycle()
     val track = queueState.currentTrack ?: return
 
     var activeTab by remember { mutableStateOf(AudioDetailTab.ARTWORK) }
@@ -208,17 +255,14 @@ private fun AudioPlayerFullScreen(
     var isDragging by remember { mutableStateOf(false) }
     var dragPosSec by remember { mutableDoubleStateOf(0.0) }
 
-    // Poll position gently only while full-screen audio UI is visible
     LaunchedEffect(track.mediaKey) {
         while (isActive) {
-            val engine = PlayerSessionHolder.getEngineOrNull()
+            val engine = AetherPlaybackEngine.getEngineOrNull()
             if (engine != null && engine.isReady) {
-                if (!isDragging) {
-                    posSec = engine.getPositionSeconds().coerceAtLeast(0.0)
-                }
+                if (!isDragging) posSec = engine.getPositionSeconds().coerceAtLeast(0.0)
                 val d = engine.getDurationSeconds()
                 if (d > 0.5) durSec = d
-                PlayerSessionHolder.updatePlaying(!engine.getPaused())
+                AetherPlaybackEngine.updatePlaying(!engine.getPaused())
             }
             delay(350L)
         }
@@ -238,68 +282,27 @@ private fun AudioPlayerFullScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF0A1020), OledBlack, OledBlack),
-                ),
-            )
+            .background(Brush.verticalGradient(colors = listOf(Color(0xFF10172A), OledBlack, OledBlack)))
             .statusBarsPadding()
             .padding(horizontal = 20.dp, vertical = 10.dp),
     ) {
-        // Top Bar with Collapse & dedicated Home button
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onCollapse) {
-                Icon(Icons.Rounded.KeyboardArrowDown, "Collapse", tint = Color.White, modifier = Modifier.size(28.dp))
-            }
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onCollapse) { Icon(Icons.Rounded.KeyboardArrowDown, "Collapse", tint = Color.White, modifier = Modifier.size(28.dp)) }
             Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    "NOW PLAYING",
-                    style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary, letterSpacing = 1.4.sp),
-                )
-                Text(
-                    track.folderName.ifBlank { "Music" },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.72f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text("NOW PLAYING", style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary, letterSpacing = 1.4.sp))
+                Text(track.folderName.ifBlank { "Music" }, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.72f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            IconButton(onClick = onGoHome) {
-                Icon(Icons.Rounded.Home, "Home", tint = Color.White)
-            }
+            IconButton(onClick = onGoHome) { Icon(Icons.Rounded.Home, "Home", tint = Color.White) }
         }
 
         Spacer(Modifier.height(10.dp))
-
-        // Tab switcher: Artwork / Synced Lyrics / Up Next Queue
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        ) {
-            FilterChip(
-                selected = activeTab == AudioDetailTab.ARTWORK,
-                onClick = { activeTab = AudioDetailTab.ARTWORK },
-                label = { Text("Player") },
-            )
-            FilterChip(
-                selected = activeTab == AudioDetailTab.LYRICS,
-                onClick = { activeTab = AudioDetailTab.LYRICS },
-                leadingIcon = { Icon(Icons.Rounded.Lyrics, null, modifier = Modifier.size(16.dp)) },
-                label = { Text(if (queueState.lyrics.isNotEmpty()) "Lyrics" else "No .lrc") },
-            )
-            FilterChip(
-                selected = activeTab == AudioDetailTab.QUEUE,
-                onClick = { activeTab = AudioDetailTab.QUEUE },
-                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, modifier = Modifier.size(16.dp)) },
-                label = { Text("Queue (${queueState.queue.size})") },
-            )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            FilterChip(selected = activeTab == AudioDetailTab.ARTWORK, onClick = { activeTab = AudioDetailTab.ARTWORK }, label = { Text("Player") })
+            FilterChip(selected = activeTab == AudioDetailTab.LYRICS, onClick = { activeTab = AudioDetailTab.LYRICS }, leadingIcon = { Icon(Icons.Rounded.Lyrics, null, modifier = Modifier.size(16.dp)) }, label = { Text(if (queueState.lyrics.isNotEmpty()) "Lyrics" else "No .lrc") })
+            FilterChip(selected = activeTab == AudioDetailTab.QUEUE, onClick = { activeTab = AudioDetailTab.QUEUE }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, modifier = Modifier.size(16.dp)) }, label = { Text("Queue (${queueState.queue.size})") })
         }
 
         Spacer(Modifier.height(14.dp))
-
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             when (activeTab) {
                 AudioDetailTab.ARTWORK -> {
@@ -307,71 +310,33 @@ private fun AudioPlayerFullScreen(
                         modifier = Modifier
                             .fillMaxWidth(0.76f)
                             .aspectRatio(1f)
-                            .clip(RoundedCornerShape(28.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
-                                        Color(0xFF1A1432),
-                                        OledSurfaceHigh,
-                                    ),
-                                ),
-                            )
-                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f), RoundedCornerShape(28.dp)),
+                            .clip(RoundedCornerShape(30.dp))
+                            .background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f), Color(0xFF1F163B), OledSurfaceHigh)))
+                            .border(0.75.dp, OledBorder, RoundedCornerShape(30.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            Icons.Rounded.MusicNote,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(92.dp),
-                        )
+                        Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(96.dp))
                     }
                 }
                 AudioDetailTab.LYRICS -> {
                     if (queueState.lyrics.isEmpty()) {
-                        Text(
-                            "No synced .lrc file found next to this track.\nPlace a matching .lrc file in the same folder for live lyrics.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(24.dp),
-                        )
+                        Text("No synced .lrc file found next to this track.", style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center, modifier = Modifier.padding(24.dp))
                     } else {
-                        LazyColumn(
-                            state = lyricsListState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(vertical = 24.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
+                        LazyColumn(state = lyricsListState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             itemsIndexed(queueState.lyrics) { index, line ->
                                 val isCurrent = index == activeLyricIdx
                                 Text(
                                     text = line.text,
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontSize = if (isCurrent) 20.sp else 16.sp,
-                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isCurrent) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.45f),
-                                    ),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = if (isCurrent) 20.sp else 16.sp, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal, color = if (isCurrent) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.45f)),
                                     textAlign = TextAlign.Center,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            scope.launch {
-                                                PlayerSessionHolder.getEngineOrNull()?.seekAbsolute(line.timestampMs / 1000.0)
-                                            }
-                                        }
-                                        .padding(horizontal = 8.dp),
+                                    modifier = Modifier.fillMaxWidth().clickable { scope.launch { AetherPlaybackEngine.getEngineOrNull()?.seekAbsolute(line.timestampMs / 1000.0) } }.padding(horizontal = 8.dp),
                                 )
                             }
                         }
                     }
                 }
                 AudioDetailTab.QUEUE -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        contentPadding = PaddingValues(bottom = 12.dp),
-                    ) {
+                    LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
                         itemsIndexed(queueState.queue, key = { idx, item -> "${idx}_${item.mediaKey}" }) { index, item ->
                             val isCurrent = index == queueState.currentIndex
                             Row(
@@ -379,52 +344,17 @@ private fun AudioPlayerFullScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else OledSurfaceContainer)
-                                    .border(
-                                        0.5.dp,
-                                        if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else OledBorder,
-                                        RoundedCornerShape(12.dp),
-                                    )
                                     .clickable { AudioQueueManager.playAt(context, index) }
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        item.cleanTitle.ifBlank { item.title },
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            color = if (isCurrent) MaterialTheme.colorScheme.primary else Color.White,
-                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                        ),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        item.artist.ifBlank { item.formattedDuration },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.6f),
-                                        maxLines = 1,
-                                    )
+                                    Text(item.cleanTitle.ifBlank { item.title }, style = MaterialTheme.typography.bodyMedium.copy(color = if (isCurrent) MaterialTheme.colorScheme.primary else Color.White, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(item.artist.ifBlank { item.formattedDuration }, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f), maxLines = 1)
                                 }
-                                IconButton(
-                                    onClick = { AudioQueueManager.moveUp(index) },
-                                    enabled = index > 0,
-                                    modifier = Modifier.size(30.dp),
-                                ) {
-                                    Icon(Icons.Rounded.ArrowUpward, "Move up", modifier = Modifier.size(16.dp), tint = if (index > 0) Color.White else Color.White.copy(alpha = 0.25f))
-                                }
-                                IconButton(
-                                    onClick = { AudioQueueManager.moveDown(index) },
-                                    enabled = index < queueState.queue.lastIndex,
-                                    modifier = Modifier.size(30.dp),
-                                ) {
-                                    Icon(Icons.Rounded.ArrowDownward, "Move down", modifier = Modifier.size(16.dp), tint = if (index < queueState.queue.lastIndex) Color.White else Color.White.copy(alpha = 0.25f))
-                                }
-                                IconButton(
-                                    onClick = { AudioQueueManager.removeAt(index) },
-                                    modifier = Modifier.size(30.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Close, "Remove", modifier = Modifier.size(16.dp), tint = Color.White.copy(alpha = 0.65f))
-                                }
+                                IconButton(onClick = { AudioQueueManager.moveUp(index) }, enabled = index > 0, modifier = Modifier.size(30.dp)) { Icon(Icons.Rounded.ArrowUpward, "Up", modifier = Modifier.size(16.dp)) }
+                                IconButton(onClick = { AudioQueueManager.moveDown(index) }, enabled = index < queueState.queue.lastIndex, modifier = Modifier.size(30.dp)) { Icon(Icons.Rounded.ArrowDownward, "Down", modifier = Modifier.size(16.dp)) }
+                                IconButton(onClick = { AudioQueueManager.removeAt(index) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Rounded.Close, "Remove", modifier = Modifier.size(16.dp)) }
                             }
                         }
                     }
@@ -433,47 +363,16 @@ private fun AudioPlayerFullScreen(
         }
 
         Spacer(Modifier.height(12.dp))
-
-        // Track metadata
-        Text(
-            track.cleanTitle.ifBlank { track.title },
-            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            listOfNotNull(
-                track.artist.takeIf { it.isNotBlank() },
-                track.extension.takeIf { it.isNotBlank() },
-            ).joinToString(" · ").ifBlank { "Local Audio" },
-            style = MaterialTheme.typography.bodyMedium,
-            color = Color.White.copy(alpha = 0.72f),
-            maxLines = 1,
-        )
+        Text(track.cleanTitle.ifBlank { track.title }, style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(listOfNotNull(track.artist.takeIf { it.isNotBlank() }, track.extension.takeIf { it.isNotBlank() }).joinToString(" · ").ifBlank { "Local Audio" }, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.72f), maxLines = 1)
 
         Spacer(Modifier.height(12.dp))
-
-        // Seekbar
         Slider(
             value = displayPosSec.toFloat().coerceIn(0f, durSec.toFloat()),
-            onValueChange = {
-                isDragging = true
-                dragPosSec = it.toDouble()
-            },
-            onValueChangeFinished = {
-                val target = dragPosSec
-                isDragging = false
-                posSec = target
-                scope.launch {
-                    PlayerSessionHolder.getEngineOrNull()?.seekAbsolute(target)
-                }
-            },
+            onValueChange = { isDragging = true; dragPosSec = it.toDouble() },
+            onValueChangeFinished = { val target = dragPosSec; isDragging = false; posSec = target; scope.launch { AetherPlaybackEngine.getEngineOrNull()?.seekAbsolute(target) } },
             valueRange = 0f..durSec.toFloat().coerceAtLeast(1f),
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = Color.White.copy(alpha = 0.22f),
-            ),
+            colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary, activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color.White.copy(alpha = 0.22f)),
         )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(Formatters.formatDurationMs((displayPosSec * 1000).toLong()), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.72f))
@@ -481,57 +380,31 @@ private fun AudioPlayerFullScreen(
         }
 
         Spacer(Modifier.height(10.dp))
-
-        // Transport controls
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(
-                onClick = { AudioQueueManager.playPrevious(context) },
-                enabled = queueState.hasPrevious,
-                modifier = Modifier.size(54.dp),
-            ) {
-                Icon(
-                    Icons.Rounded.SkipPrevious,
-                    "Previous",
-                    tint = if (queueState.hasPrevious) Color.White else Color.White.copy(alpha = 0.3f),
-                    modifier = Modifier.size(34.dp),
-                )
+        Row(modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { AudioQueueManager.toggleShuffle() }, modifier = Modifier.size(44.dp)) {
+                Icon(Icons.Rounded.Shuffle, "Shuffle", tint = if (queueState.shuffleEnabled) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.55f))
+            }
+            IconButton(onClick = { AudioQueueManager.playPrevious(context) }, enabled = queueState.hasPrevious, modifier = Modifier.size(50.dp)) {
+                Icon(Icons.Rounded.SkipPrevious, "Previous", tint = if (queueState.hasPrevious) Color.White else Color.White.copy(alpha = 0.3f), modifier = Modifier.size(32.dp))
             }
             Box(
-                modifier = Modifier
-                    .size(68.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary)
-                    .clickable {
-                        scope.launch {
-                            val engine = PlayerSessionHolder.getEngineOrNull() ?: return@launch
-                            engine.togglePlayPause()
-                            PlayerSessionHolder.updatePlaying(!isPlaying)
-                        }
-                    },
+                modifier = Modifier.size(66.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary).clickable {
+                    scope.launch {
+                        val engine = AetherPlaybackEngine.getEngineOrNull() ?: return@launch
+                        engine.togglePlayPause()
+                        AetherPlaybackEngine.updatePlaying(!isPlaying)
+                    }
+                },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause" else "Play",
-                    tint = OledSurface,
-                    modifier = Modifier.size(38.dp),
-                )
+                Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pause", tint = OledSurface, modifier = Modifier.size(36.dp))
             }
-            IconButton(
-                onClick = { AudioQueueManager.playNext(context) },
-                enabled = queueState.hasNext,
-                modifier = Modifier.size(54.dp),
-            ) {
-                Icon(
-                    Icons.Rounded.SkipNext,
-                    "Next",
-                    tint = if (queueState.hasNext) Color.White else Color.White.copy(alpha = 0.3f),
-                    modifier = Modifier.size(34.dp),
-                )
+            IconButton(onClick = { AudioQueueManager.playNext(context) }, enabled = queueState.hasNext, modifier = Modifier.size(50.dp)) {
+                Icon(Icons.Rounded.SkipNext, "Next", tint = if (queueState.hasNext) Color.White else Color.White.copy(alpha = 0.3f), modifier = Modifier.size(32.dp))
+            }
+            IconButton(onClick = { AudioQueueManager.cycleRepeatMode() }, modifier = Modifier.size(44.dp)) {
+                val icon = if (queueState.repeatMode == QueueRepeatMode.LOOP_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat
+                Icon(icon, "Repeat", tint = if (queueState.repeatMode != QueueRepeatMode.NONE) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.55f))
             }
         }
     }

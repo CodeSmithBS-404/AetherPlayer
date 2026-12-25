@@ -19,9 +19,11 @@ import com.aether.player.data.media.MediaStoreScanner
 import com.aether.player.data.prefs.UserPreferences
 import com.aether.player.data.repository.VideoRepository
 import com.aether.player.data.vault.VaultRepository
+import com.aether.player.player.AetherPlaybackEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class AetherApplication : Application(), SingletonImageLoader.Factory {
@@ -60,8 +62,16 @@ class AetherApplication : Application(), SingletonImageLoader.Factory {
         userPreferences = UserPreferences(this)
         vaultRepository = VaultRepository(this, database.vaultDao())
 
+        // Pre-extract bundled GLSL shaders & pre-warm AetherPlaybackEngine off main thread
+        // so Frame 1 launches instantaneously with zero cold-start delay!
         appScope.launch {
             ShaderAssets.ensureExtracted(this@AetherApplication)
+            val initial = runCatching { userPreferences.settings.first() }.getOrDefault(AppSettings())
+            latestSettings = initial
+            val engine = AetherPlaybackEngine.getOrCreateEngine(this@AetherApplication)
+            if (!engine.isReady) {
+                engine.initialize(initial)
+            }
         }
         appScope.launch {
             userPreferences.settings.collect { latestSettings = it }

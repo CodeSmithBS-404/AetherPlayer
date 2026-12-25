@@ -17,6 +17,23 @@ enum class AspectMode(val label: String) {
     }
 }
 
+enum class LibraryViewMode(val label: String) {
+    LIST("List"),
+    POSTER_GRID("Grid"),
+}
+
+enum class QueueRepeatMode(val label: String) {
+    NONE("Off"),
+    LOOP_ALL("All"),
+    LOOP_ONE("One"),
+    ;
+
+    fun next(): QueueRepeatMode {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+}
+
 enum class GlobalSortField(val label: String, val shortLabel: String) {
     DATE_MODIFIED("Date Modified", "Date"),
     NAME("Name", "Name"),
@@ -56,11 +73,24 @@ enum class UpscalePreset(
     val label: String,
     val subtitle: String,
     val batteryTag: String,
+    val tier: Int,
 ) {
-    OFF("Off (Battery Saver)", "Standard hardware scaling", "Low"),
-    CRISP_HD("Crisp HD", "gpu-next · Spline36 + CAS sharpening", "Low"),
-    CINEMA_ULTRA("Cinema Ultra (FSR)", "gpu-next · EWA Lanczos + FSR + deband", "Medium"),
-    ANIME_SUPER_RES("Anime Super-Res", "gpu-next · Anime4K Restore + x2 Upscale", "High"),
+    AI_AUTO("AI Auto (Smart Governor)", "Adapts shader tier to resolution & live FPS", "Auto", 3),
+    AI_BALANCED_HD("AI Balanced HD", "FSR + CAS + spline36 chroma (Recommended)", "Low", 2),
+    AI_CINEMA("AI Cinema Super-Res", "FSRCNNX + KrigBilateral + CAS detail", "Medium", 3),
+    AI_ANIME("AI Anime Super-Res", "Anime4K Restore + x2 line-art upscale", "High", 3),
+    OFF("Off (Battery Saver)", "Clean spline36 scaling only", "Lowest", 0),
+}
+
+enum class AudioDspPreset(
+    val label: String,
+    val subtitle: String,
+) {
+    STUDIO_PURE("Studio Pure", "Flat reference · SoX 20-bit resampling"),
+    CINEMA_SPATIAL("Cinema Spatial", "Headphone crossfeed + wide stage + warm bass"),
+    VOCAL_CLARITY_PRO("Vocal Clarity Pro", "Crisp dialogue presence + gentle leveling"),
+    DEEP_BASS_HD("Deep Bass & Crisp HD", "Rich sub-bass shelf + airy highs + limiter"),
+    NIGHT_MODE("Night Mode", "Dynamic compression for late-night movies"),
 }
 
 enum class DefaultOrientation(val label: String) {
@@ -82,12 +112,12 @@ enum class BackgroundPlayMode(val label: String) {
 }
 
 enum class OledAccent(val label: String, val hex: Long) {
-    CYAN("Cyan", 0xFF00E5FF),
-    EMERALD("Emerald", 0xFF00E676),
-    AMBER("Amber", 0xFFFFB300),
-    CRIMSON("Crimson", 0xFFFF5252),
-    VIOLET("Violet", 0xFFB388FF),
-    DYNAMIC("System Dynamic", 0xFF00E5FF),
+    CYAN("Aurora Cyan", 0xFF22D3EE),
+    AMBER("Cinema Amber", 0xFFF59E0B),
+    CRIMSON("Crimson Velvet", 0xFFF43F5E),
+    EMERALD("Emerald OLED", 0xFF10B981),
+    VIOLET("Indigo Prism", 0xFF818CF8),
+    DYNAMIC("Material You", 0xFF22D3EE),
 }
 
 enum class ScreenLockMode {
@@ -132,11 +162,31 @@ data class VideoInfoSnapshot(
     val colorPrimaries: String = "",
     val hdrFormat: String = "",
     val hwdec: String = "",
+    val droppedFrames: String = "0",
+    val decoderDroppedFrames: String = "0",
     val audioCodec: String = "",
     val audioChannels: String = "",
     val audioSampleRate: String = "",
     val audioBitrate: String = "",
+    val batteryTempC: String = "—",
+    val isThermalHot: Boolean = false,
     val fileSize: String = "",
+)
+
+@Immutable
+data class BookmarkItem(
+    val id: Long = 0L,
+    val mediaKey: String,
+    val timestampMs: Long,
+    val label: String,
+    val createdAtMs: Long = 0L,
+)
+
+@Immutable
+data class DiscoveredSubtitle(
+    val filePath: String,
+    val displayName: String,
+    val sourceLabel: String,
 )
 
 @Immutable
@@ -258,15 +308,26 @@ data class VideoEqState(
 @Immutable
 data class AudioEqState(
     val enabled: Boolean = false,
+    val dspPreset: AudioDspPreset = AudioDspPreset.CINEMA_SPATIAL,
     val nightMode: Boolean = false,
     val monoDownmix: Boolean = false,
+    val stereoDownmix: Boolean = true,
+    val dialogueBoostDb: Int = 0,
+    val bassBoost: Int = 0,
+    val soundstageWidth: Int = 0,
     val bandsDb: List<Int> = List(10) { 0 },
 ) {
     companion object {
-        val FREQUENCIES = listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
-        val LABELS = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
+        val FREQUENCIES = listOf(32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
+        val LABELS = listOf("32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
     }
 }
+
+@Immutable
+data class CustomEqPreset(
+    val name: String,
+    val bandsDb: List<Int>,
+)
 
 @Immutable
 data class AbLoopState(
@@ -322,6 +383,7 @@ data class VaultItem(
 @Immutable
 data class AppSettings(
     val globalSort: GlobalSortConfig = GlobalSortConfig(),
+    val libraryViewMode: LibraryViewMode = LibraryViewMode.LIST,
     val backgroundPlayMode: BackgroundPlayMode = BackgroundPlayMode.ALWAYS,
     val idleStopMinutes: Int = 3,
     val gesturesEnabled: Boolean = true,
@@ -331,11 +393,13 @@ data class AppSettings(
     val autoMatchFrameRate: Boolean = true,
     val autoAdaptiveOrientation: Boolean = true,
     val defaultOrientation: DefaultOrientation = DefaultOrientation.AUTO_BY_RATIO,
-    val videoQualityMode: VideoQualityMode = VideoQualityMode.BATTERY_SAVER,
-    val upscalePreset: UpscalePreset = UpscalePreset.OFF,
-    val debandEnabled: Boolean = false,
+    val videoQualityMode: VideoQualityMode = VideoQualityMode.QUALITY,
+    val upscalePreset: UpscalePreset = UpscalePreset.AI_BALANCED_HD,
+    val renderProfile: String = "auto",
+    val debandEnabled: Boolean = true,
     val hwdecMode: HwDecMode = HwDecMode.HW_PLUS,
     val audioOutputMode: AudioOutputMode = AudioOutputMode.AUDIOTRACK,
+    val audioDspPreset: AudioDspPreset = AudioDspPreset.CINEMA_SPATIAL,
     val oledAccent: OledAccent = OledAccent.CYAN,
     val autoSkipIntroHint: Boolean = true,
     val autoPlayNext: Boolean = true,
@@ -349,5 +413,6 @@ data class AppSettings(
     val subCharset: String = "auto",
     val adaptiveWeights: AdaptiveOrientationWeights = AdaptiveOrientationWeights(),
     val bluetoothProfiles: List<BluetoothAudioProfile> = emptyList(),
+    val customEqPresets: List<CustomEqPreset> = emptyList(),
     val networkServers: List<NetworkServer> = emptyList(),
 )

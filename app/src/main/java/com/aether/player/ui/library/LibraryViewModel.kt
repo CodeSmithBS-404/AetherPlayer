@@ -49,6 +49,7 @@ data class LibraryUiState(
     val selectedFolderName: String? = null,
     val selectedSeriesName: String? = null,
     val globalSort: GlobalSortConfig = GlobalSortConfig(),
+    val viewMode: com.aether.player.core.model.LibraryViewMode = com.aether.player.core.model.LibraryViewMode.LIST,
     val isRefreshing: Boolean = false,
 )
 
@@ -112,6 +113,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         selectedFolderPath,
         selectedSeriesName,
         prefs.globalSort,
+        prefs.settings.map { it.libraryViewMode },
         isRefreshing,
     ) { values ->
         val catalog = values[0] as IndexedCatalog
@@ -120,7 +122,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         val folderPath = values[3] as String?
         val seriesName = values[4] as String?
         val sortConfig = values[5] as GlobalSortConfig
-        val refreshing = values[6] as Boolean
+        val viewMode = values[6] as com.aether.player.core.model.LibraryViewMode
+        val refreshing = values[7] as Boolean
 
         // O(L) Trie lookup (zero lag while typing!)
         val matchedVideos = if (query.isBlank()) catalog.allVideos else catalog.videoTrie.search(query)
@@ -154,6 +157,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             selectedFolderName = folderName,
             selectedSeriesName = seriesName,
             globalSort = sortConfig,
+            viewMode = viewMode,
             isRefreshing = refreshing,
         )
     }
@@ -206,5 +210,14 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     fun toggleGlobalSortDirection() {
         val current = uiState.value.globalSort
         viewModelScope.launch { prefs.setGlobalSort(current.copy(direction = current.direction.toggle())) }
+    }
+
+    fun toggleViewMode() {
+        val next = if (uiState.value.viewMode == com.aether.player.core.model.LibraryViewMode.LIST) {
+            com.aether.player.core.model.LibraryViewMode.POSTER_GRID
+        } else {
+            com.aether.player.core.model.LibraryViewMode.LIST
+        }
+        viewModelScope.launch { prefs.setLibraryViewMode(next) }
     }
 }

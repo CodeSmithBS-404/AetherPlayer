@@ -6,8 +6,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Process-scoped session holder sharing the single active [MpvPlayerEngine] and
- * [BackgroundPlayController] between [PlayerViewModel] and [AetherPlaybackService].
+ * Service-owned singleton playback engine holder (`AetherPlaybackEngine` pattern):
+ * decouples `MPVLib` lifecycle from `PlayerActivity` so closing/minimizing the video
+ * window NEVER stops or destroys background audio playback.
  */
 object PlayerSessionHolder {
 
@@ -22,6 +23,12 @@ object PlayerSessionHolder {
     private val _activeMediaKey = MutableStateFlow("")
     val activeMediaKey: StateFlow<String> = _activeMediaKey.asStateFlow()
 
+    private val _activeUri = MutableStateFlow("")
+    val activeUri: StateFlow<String> = _activeUri.asStateFlow()
+
+    private val _isActiveVault = MutableStateFlow(false)
+    val isActiveVault: StateFlow<Boolean> = _isActiveVault.asStateFlow()
+
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
@@ -31,6 +38,9 @@ object PlayerSessionHolder {
     private val _isBackgroundMode = MutableStateFlow(false)
     val isBackgroundMode: StateFlow<Boolean> = _isBackgroundMode.asStateFlow()
 
+    private val _activeThumbUri = MutableStateFlow("")
+    val activeThumbUri: StateFlow<String> = _activeThumbUri.asStateFlow()
+
     fun getOrCreateEngine(context: Context): MpvPlayerEngine {
         return engineInstance ?: synchronized(this) {
             engineInstance ?: MpvPlayerEngine(context.applicationContext).also { engineInstance = it }
@@ -39,23 +49,25 @@ object PlayerSessionHolder {
 
     fun getEngineOrNull(): MpvPlayerEngine? = engineInstance
 
-    fun updateMetadata(mediaKey: String, title: String, audioOnly: Boolean) {
+    fun updateMetadata(
+        mediaKey: String,
+        title: String,
+        audioOnly: Boolean,
+        uri: String = _activeUri.value,
+        isVault: Boolean = false,
+        thumbUri: String = uri,
+    ) {
         _activeMediaKey.value = mediaKey
         _activeTitle.value = title
         _isAudioOnly.value = audioOnly
+        _activeUri.value = uri
+        _isActiveVault.value = isVault
+        _activeThumbUri.value = if (isVault) "" else thumbUri
     }
 
-    fun updateAudioOnly(audioOnly: Boolean) {
-        _isAudioOnly.value = audioOnly
-    }
-
-    fun updatePlaying(playing: Boolean) {
-        _isPlaying.value = playing
-    }
-
-    fun setBackgroundMode(enabled: Boolean) {
-        _isBackgroundMode.value = enabled
-    }
+    fun updateAudioOnly(audioOnly: Boolean) { _isAudioOnly.value = audioOnly }
+    fun updatePlaying(playing: Boolean) { _isPlaying.value = playing }
+    fun setBackgroundMode(enabled: Boolean) { _isBackgroundMode.value = enabled }
 
     fun releaseEngine() {
         synchronized(this) {
@@ -65,7 +77,13 @@ object PlayerSessionHolder {
             _isBackgroundMode.value = false
             _isAudioOnly.value = false
             _activeMediaKey.value = ""
-            backgroundController.onReturnToForeground()
+            _activeUri.value = ""
+            _activeThumbUri.value = ""
+            _isActiveVault.value = false
+            backgroundController.onExplicitStop()
         }
     }
 }
+
+/** Semantic alias matching the service-owned singleton engine architecture. */
+typealias AetherPlaybackEngine = PlayerSessionHolder

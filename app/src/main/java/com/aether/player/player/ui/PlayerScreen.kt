@@ -96,7 +96,8 @@ fun PlayerScreen(
     var lastDoubleTapAt by remember { mutableLongStateOf(0L) }
     var isInPipMode by remember { mutableStateOf(false) }
 
-    val edgeRejectPx = with(density) { 24.dp.toPx() }
+    // Strict 28dp edge dead-zone so Android system Back swipe never triggers scrubbing/brightness
+    val edgeRejectPx = with(density) { 28.dp.toPx() }
 
     val subPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { pickedUri ->
         pickedUri?.let {
@@ -106,11 +107,9 @@ fun PlayerScreen(
     }
 
     LaunchedEffect(mediaKey, uri) {
-        viewModel.loadMedia(mediaKey = mediaKey, uri = uri, titleOverride = title)
+        viewModel.loadMedia(mediaKey = mediaKey, uri = uri, titleOverride = title, isVault = isVault)
     }
 
-    // Only update Activity orientation when engine makes a non-null decision
-    // (0 ms initial orientation is already applied in PlayerActivity.onCreate()!)
     LaunchedEffect(state.requestedOrientationDecision) {
         val decision = state.requestedOrientationDecision ?: return@LaunchedEffect
         if (state.isAudioOnly) {
@@ -145,11 +144,7 @@ fun PlayerScreen(
             addAction(ACTION_PIP_REWIND)
             addAction(ACTION_PIP_FORWARD)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        } else {
-            context.registerReceiver(receiver, filter)
-        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
@@ -162,8 +157,7 @@ fun PlayerScreen(
 
         val playPauseAction = RemoteAction(
             Icon.createWithResource(act, if (state.isPaused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause),
-            if (state.isPaused) "Play" else "Pause",
-            if (state.isPaused) "Play" else "Pause",
+            if (state.isPaused) "Play" else "Pause", if (state.isPaused) "Play" else "Pause",
             PendingIntent.getBroadcast(act, 1, Intent(ACTION_PIP_PLAY_PAUSE).setPackage(act.packageName), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE),
         )
         val rewindAction = RemoteAction(
@@ -309,6 +303,8 @@ fun PlayerScreen(
                                 val dur = state.durationSec.coerceAtLeast(1.0)
                                 val target = (startPosSec + deltaSec).coerceIn(0.0, dur)
                                 pendingScrubSec = target
+                                // Instant keyframe scrub during drag, exact on release!
+                                viewModel.seekFastKeyframe(target)
                                 val sign = if (deltaSec >= 0) "+" else "-"
                                 gestureHudText = "${Formatters.formatDurationSeconds(target)} ($sign${Formatters.formatDurationSeconds(abs(deltaSec))})"
                                 change.consume()
@@ -366,24 +362,37 @@ fun PlayerScreen(
                 onGoHome = { viewModel.persistPlaybackState(); onGoHome() },
                 onTogglePlayPause = viewModel::togglePlayPause,
                 onSeekTo = viewModel::seekTo,
+                onSeekFast = viewModel::seekFastKeyframe,
                 onSeekBy = viewModel::seekBy,
-                onEnterBackgroundPlay = { viewModel.enterManualBackgroundPlay(); activity?.moveTaskToBack(true) },
+                onEnterBackgroundPlay = {
+                    // MX Player flow: promote service + vid=no, then return smoothly to Library Mini-Player!
+                    viewModel.enterManualBackgroundPlay()
+                    onBack()
+                },
+                onLongPressBackgroundPlay = viewModel::toggleAutoBgForSession,
                 onEnterPip = { enterPip() },
                 onOpenSheet = viewModel::openSheet,
                 onCloseSheet = viewModel::closeSheet,
                 onSelectAudio = viewModel::selectAudioTrack,
+                onSelectDspPreset = viewModel::setAudioDspPreset,
                 onAudioDelayChange = { viewModel.setAudioDelayMs(it) },
                 onSaveBtProfile = viewModel::saveCurrentBluetoothProfile,
                 onUpdateAudioEq = viewModel::updateAudioEq,
+                onSaveCustomEq = viewModel::saveCustomEqPreset,
                 onBoostVolumeChange = viewModel::setBoostVolumePercent,
                 onSelectSub = viewModel::selectSubTrack,
                 onSelectSecondarySub = viewModel::selectSecondarySubTrack,
+                onLoadDiscoveredSub = { path -> viewModel.addExternalSubtitle(path) },
                 onSubDelayChange = viewModel::setSubDelayMs,
                 onPickExternalSub = { subPicker.launch(arrayOf("*/*")) },
                 onSelectUpscalePreset = viewModel::setUpscalePreset,
+                onToggleCompareBypass = viewModel::toggleCompareBypass,
                 onToggleDeband = viewModel::toggleDeband,
                 onUpdateVideoEq = viewModel::updateVideoEq,
                 onSetSpeed = viewModel::setSpeed,
+                onAddBookmark = { viewModel.addBookmarkAtCurrentPosition() },
+                onDeleteBookmark = viewModel::deleteBookmark,
+                onPlayQueueVideo = viewModel::playVideoFromQueue,
                 onFrameBack = viewModel::frameStepBackward,
                 onFrameForward = viewModel::frameStepForward,
                 onScreenshot = viewModel::captureScreenshot,

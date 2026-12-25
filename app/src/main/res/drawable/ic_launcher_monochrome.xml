@@ -4,10 +4,11 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Monochrome silhouette matching exact safe zone x=[24..84], y=[24..84] -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M54,23 L29,78 L42,78 L54,48 L66,78 L79,78 Z" />
+        android:pathData="M54,26 L30,78 L42.5,78 L54,50 L65.5,78 L78,78 Z" />
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M48,57 L64,66.5 L48,76 Z" />
+        android:pathData="M48.5,58 L63.5,67 L48.5,76 Z" />
 </vector>

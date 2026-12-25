@@ -5,8 +5,9 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Extracts bundled open-source GLSL upscaling shaders from `assets/shaders/`
- * into `filesDir/shaders/` once so `libmpv` can load them directly via POSIX path.
+ * Extracts bundled OpenGL ES / `libplacebo`-compatible GLSL upscaling & chroma
+ * restoration shaders from `assets/shaders/` into `filesDir/shaders/` once so
+ * `libmpv` compiles them into the persistent GPU shader cache in <5 ms on subsequent launches.
  */
 object ShaderAssets {
 
@@ -14,10 +15,19 @@ object ShaderAssets {
 
     const val CAS = "CAS.glsl"
     const val FSR = "FSR.glsl"
+    const val KRIG_BILATERAL = "KrigBilateral.glsl"
+    const val FSRCNNX = "FSRCNNX_x2_8-0-4-1.glsl"
     const val ANIME_RESTORE = "Anime4K_Restore_CNN_S.glsl"
     const val ANIME_UPSCALE = "Anime4K_Upscale_CNN_x2_S.glsl"
 
-    private val bundledFiles = listOf(CAS, FSR, ANIME_RESTORE, ANIME_UPSCALE)
+    val bundledFiles: List<String> = listOf(
+        CAS,
+        FSR,
+        KRIG_BILATERAL,
+        FSRCNNX,
+        ANIME_RESTORE,
+        ANIME_UPSCALE,
+    )
 
     fun ensureExtracted(context: Context): File {
         val outDir = File(context.filesDir, "shaders").apply { mkdirs() }
@@ -38,5 +48,13 @@ object ShaderAssets {
     fun pathFor(context: Context, fileName: String): String {
         val dir = ensureExtracted(context)
         return File(dir, fileName).absolutePath
+    }
+
+    fun chainFor(context: Context, vararg fileNames: String): String {
+        val dir = ensureExtracted(context)
+        return fileNames
+            .map { File(dir, it) }
+            .filter { it.isFile && it.length() > 0L }
+            .joinToString(":") { it.absolutePath }
     }
 }

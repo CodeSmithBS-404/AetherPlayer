@@ -1,5 +1,6 @@
 package com.aether.player.player.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,53 +18,77 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChildCare
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Compare
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Loop
 import androidx.compose.material.icons.rounded.Nightlight
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.aether.player.core.model.AudioDspPreset
 import com.aether.player.core.model.AudioEqState
+import com.aether.player.core.model.BookmarkItem
 import com.aether.player.core.model.ChapterInfo
 import com.aether.player.core.model.ScreenLockMode
 import com.aether.player.core.model.UpscalePreset
 import com.aether.player.core.model.VideoEqState
 import com.aether.player.core.model.VideoInfoSnapshot
+import com.aether.player.core.model.VideoItem
 import com.aether.player.core.util.Formatters
+import com.aether.player.player.AudioQueueManager
 import com.aether.player.player.PlayerUiState
 import com.aether.player.ui.theme.OledBorder
 import com.aether.player.ui.theme.OledSurfaceContainer
@@ -73,23 +98,26 @@ import com.aether.player.ui.theme.OledSurfaceHigh
 fun AudioSuiteSheet(
     state: PlayerUiState,
     onSelectAudio: (Int?) -> Unit,
+    onSelectDspPreset: (AudioDspPreset) -> Unit,
     onAudioDelayChange: (Long) -> Unit,
     onSaveBtProfile: () -> Unit,
     onUpdateAudioEq: (AudioEqState) -> Unit,
+    onSaveCustomEq: (String) -> Unit,
     onBoostVolumeChange: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var presetName by remember { mutableStateOf("") }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = OledSurfaceContainer) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 560.dp)
+                .heightIn(max = 600.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Audio & Lip-Sync Suite", style = MaterialTheme.typography.titleLarge)
+            Text("Studio Audio & DSP Suite", style = MaterialTheme.typography.titleLarge)
 
             Text("Audio Tracks", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             CompactOptionRow("Disable Audio", state.audioTracks.none { it.isSelected }) { onSelectAudio(null) }
@@ -98,7 +126,53 @@ fun AudioSuiteSheet(
             }
 
             HorizontalDivider(color = OledBorder)
+            Text("Studio DSP Presets (SoX 20-bit + Brickwall Limiter)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(AudioDspPreset.entries) { preset ->
+                    FilterChip(
+                        selected = state.audioEq.dspPreset == preset,
+                        onClick = { onSelectDspPreset(preset) },
+                        label = { Text(preset.label) },
+                    )
+                }
+            }
+            Text(state.audioEq.dspPreset.subtitle, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp))
 
+            // Center Dialogue Boost (+0 / +3 / +6 dB)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Dialogue Boost", style = MaterialTheme.typography.bodyMedium.copy(color = Color.White), modifier = Modifier.weight(1f))
+                listOf(0, 3, 6).forEach { db ->
+                    FilterChip(
+                        selected = state.audioEq.dialogueBoostDb == db,
+                        onClick = { onUpdateAudioEq(state.audioEq.copy(dialogueBoostDb = db)) },
+                        label = { Text(if (db == 0) "Off" else "+${db}dB") },
+                    )
+                }
+            }
+
+            // Bass Boost & Soundstage Width
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Bass Boost", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(86.dp))
+                Slider(
+                    value = state.audioEq.bassBoost.toFloat(),
+                    onValueChange = { onUpdateAudioEq(state.audioEq.copy(bassBoost = it.toInt())) },
+                    valueRange = 0f..10f,
+                    modifier = Modifier.weight(1f),
+                )
+                Text("${state.audioEq.bassBoost}", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(24.dp))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Soundstage", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(86.dp))
+                Slider(
+                    value = state.audioEq.soundstageWidth.toFloat(),
+                    onValueChange = { onUpdateAudioEq(state.audioEq.copy(soundstageWidth = it.toInt())) },
+                    valueRange = 0f..10f,
+                    modifier = Modifier.weight(1f),
+                )
+                Text("${state.audioEq.soundstageWidth}", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(24.dp))
+            }
+
+            HorizontalDivider(color = OledBorder)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.BluetoothAudio, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                 Text(state.activeAudioRoute.deviceName, style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), modifier = Modifier.weight(1f))
@@ -118,15 +192,14 @@ fun AudioSuiteSheet(
                 onClick = onSaveBtProfile,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f), contentColor = MaterialTheme.colorScheme.primary),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f), contentColor = MaterialTheme.colorScheme.primary),
             ) {
                 Text("Save Lip-Sync Profile for ${state.activeAudioRoute.deviceName}")
             }
 
             HorizontalDivider(color = OledBorder)
-
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Software Volume Boost (alimiter)", style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), modifier = Modifier.weight(1f))
+                Text("Soft-Clipped Volume Boost (alimiter)", style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), modifier = Modifier.weight(1f))
                 Text("${state.boostVolumePercent}%", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
             }
             Slider(
@@ -135,7 +208,7 @@ fun AudioSuiteSheet(
                 valueRange = 0f..(if (state.settings.volumeBoostEnabled) 200f else 100f),
             )
 
-            ToggleSettingRow(Icons.Rounded.Nightlight, "Night Mode (Dialogue Boost)", "Dynamic compression keeps speech crisp", state.audioEq.nightMode) {
+            ToggleSettingRow(Icons.Rounded.Nightlight, "Night Mode (Dynamic Leveler)", "Quiet speech stays clear, explosions tame", state.audioEq.nightMode) {
                 onUpdateAudioEq(state.audioEq.copy(nightMode = it))
             }
             ToggleSettingRow(Icons.Rounded.Hearing, "Single-Earbud Mono Downmix", "Merge stereo/surround channels to mono", state.audioEq.monoDownmix) {
@@ -143,12 +216,26 @@ fun AudioSuiteSheet(
             }
 
             HorizontalDivider(color = OledBorder)
-
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("10-Band Equalizer", style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), modifier = Modifier.weight(1f))
+                Text("10-Band Parametric Equalizer", style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), modifier = Modifier.weight(1f))
                 Switch(checked = state.audioEq.enabled, onCheckedChange = { onUpdateAudioEq(state.audioEq.copy(enabled = it)) })
             }
             if (state.audioEq.enabled) {
+                // Smooth EQ curve preview
+                EqCurvePreview(bandsDb = state.audioEq.bandsDb, modifier = Modifier.fillMaxWidth().height(56.dp))
+
+                if (state.settings.customEqPresets.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(state.settings.customEqPresets) { custom ->
+                            FilterChip(
+                                selected = state.audioEq.bandsDb == custom.bandsDb,
+                                onClick = { onUpdateAudioEq(state.audioEq.copy(bandsDb = custom.bandsDb)) },
+                                label = { Text(custom.name) },
+                            )
+                        }
+                    }
+                }
+
                 AudioEqState.LABELS.forEachIndexed { idx, label ->
                     val gain = state.audioEq.bandsDb.getOrElse(idx) { 0 }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -166,6 +253,19 @@ fun AudioSuiteSheet(
                         Text("${if (gain >= 0) "+" else ""}${gain}dB", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(38.dp))
                     }
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = presetName,
+                        onValueChange = { presetName = it },
+                        placeholder = { Text("Preset name…") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        onClick = { onSaveCustomEq(presetName); presetName = "" },
+                        enabled = presetName.isNotBlank(),
+                    ) { Text("Save") }
+                }
                 OutlinedButton(onClick = { onUpdateAudioEq(state.audioEq.copy(bandsDb = List(10) { 0 })) }, modifier = Modifier.fillMaxWidth()) {
                     Text("Reset EQ Flat")
                 }
@@ -175,10 +275,40 @@ fun AudioSuiteSheet(
 }
 
 @Composable
+private fun EqCurvePreview(bandsDb: List<Int>, modifier: Modifier = Modifier) {
+    val accent = MaterialTheme.colorScheme.primary
+    Canvas(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF0A0E16))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        val midY = size.height / 2f
+        drawLine(Color(0x28FFFFFF), Offset(0f, midY), Offset(size.width, midY), strokeWidth = 1.dp.toPx())
+        if (bandsDb.size < 2) return@Canvas
+        val path = Path()
+        val stepX = size.width / (bandsDb.size - 1).toFloat()
+        bandsDb.forEachIndexed { idx, db ->
+            val x = idx * stepX
+            val y = midY - (db / 12f) * (midY * 0.85f)
+            if (idx == 0) path.moveTo(x, y)
+            else {
+                val prevX = (idx - 1) * stepX
+                val prevY = midY - (bandsDb[idx - 1] / 12f) * (midY * 0.85f)
+                val cx = (prevX + x) / 2f
+                path.cubicTo(cx, prevY, cx, y, x, y)
+            }
+        }
+        drawPath(path, accent, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
+    }
+}
+
+@Composable
 fun SubtitleSuiteSheet(
     state: PlayerUiState,
     onSelectPrimary: (Int?) -> Unit,
     onSelectSecondary: (Int?) -> Unit,
+    onLoadDiscoveredSub: (String) -> Unit,
     onSubDelayChange: (Long) -> Unit,
     onPickExternalSub: () -> Unit,
     onDismiss: () -> Unit,
@@ -187,7 +317,7 @@ fun SubtitleSuiteSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 540.dp)
+                .heightIn(max = 560.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
@@ -208,6 +338,29 @@ fun SubtitleSuiteSheet(
                 OutlinedButton(onClick = { onSubDelayChange(state.subDelayMs - 50L) }) { Text("-50ms") }
                 Text("${if (state.subDelayMs >= 0) "+" else ""}${state.subDelayMs}ms", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
                 OutlinedButton(onClick = { onSubDelayChange(state.subDelayMs + 50L) }) { Text("+50ms") }
+            }
+
+            if (state.discoveredSubtitles.isNotEmpty()) {
+                HorizontalDivider(color = OledBorder)
+                Text("Auto-Discovered Local Subtitles", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                state.discoveredSubtitles.forEach { sub ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(OledSurfaceHigh)
+                            .clickable { onLoadDiscoveredSub(sub.filePath) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.Subtitles, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(sub.displayName, style = MaterialTheme.typography.bodyMedium.copy(color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(sub.sourceLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
             }
 
             HorizontalDivider(color = OledBorder)
@@ -233,6 +386,7 @@ fun SubtitleSuiteSheet(
 fun VideoUpscaleSheet(
     state: PlayerUiState,
     onSelectUpscalePreset: (UpscalePreset) -> Unit,
+    onToggleCompareBypass: () -> Unit,
     onToggleDeband: () -> Unit,
     onUpdateVideoEq: (VideoEqState) -> Unit,
     onDismiss: () -> Unit,
@@ -241,7 +395,7 @@ fun VideoUpscaleSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 580.dp)
+                .heightIn(max = 600.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
@@ -249,17 +403,27 @@ fun VideoUpscaleSheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-                Text("GPU Upscale & Video EQ", style = MaterialTheme.typography.titleLarge)
+                Text("AI Upscale & Video EQ", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                OutlinedButton(onClick = onToggleCompareBypass) {
+                    Icon(Icons.Rounded.Compare, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (state.isCompareBypassActive) "Before" else "Compare", fontSize = 12.sp)
+                }
             }
 
-            Text("Super-Resolution Presets (libplacebo + GLSL)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            if (state.upscalePreset == UpscalePreset.AI_AUTO) {
+                Text(
+                    "Smart Governor active → ${state.effectiveUpscalePreset.label}",
+                    style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary),
+                )
+            }
 
             UpscalePreset.entries.forEach { preset ->
                 val selected = state.upscalePreset == preset
                 val batteryColor = when (preset.batteryTag) {
-                    "Low" -> Color(0xFF00E676)
-                    "Medium" -> Color(0xFFFFB74D)
-                    else -> Color(0xFFFF5252)
+                    "Lowest", "Low", "Auto" -> Color(0xFF10B981)
+                    "Medium" -> Color(0xFFF59E0B)
+                    else -> Color(0xFFF43F5E)
                 }
                 Row(
                     modifier = Modifier
@@ -281,7 +445,7 @@ fun VideoUpscaleSheet(
                             .background(batteryColor.copy(alpha = 0.16f))
                             .padding(horizontal = 7.dp, vertical = 3.dp),
                     ) {
-                        Text("Battery: ${preset.batteryTag}", style = MaterialTheme.typography.labelSmall.copy(color = batteryColor))
+                        Text(preset.batteryTag, style = MaterialTheme.typography.labelSmall.copy(color = batteryColor))
                     }
                 }
             }
@@ -289,7 +453,7 @@ fun VideoUpscaleSheet(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Debanding Filter", style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp))
-                    Text("Smooths dark-scene color banding", style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp))
+                    Text("Smooths dark-scene WEBRip color banding", style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp))
                 }
                 Switch(checked = state.debandEnabled, onCheckedChange = { onToggleDeband() })
             }
@@ -318,10 +482,7 @@ fun SpeedSheet(
 ) {
     val presets = listOf(0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0)
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = OledSurfaceContainer) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Playback Speed", style = MaterialTheme.typography.titleLarge)
             Slider(
                 value = currentSpeed.toFloat(),
@@ -330,11 +491,7 @@ fun SpeedSheet(
             )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(presets) { p ->
-                    FilterChip(
-                        selected = kotlin.math.abs(currentSpeed - p) < 0.02,
-                        onClick = { onSelectSpeed(p); onDismiss() },
-                        label = { Text("${p}x") },
-                    )
+                    FilterChip(selected = kotlin.math.abs(currentSpeed - p) < 0.02, onClick = { onSelectSpeed(p); onDismiss() }, label = { Text("${p}x") })
                 }
             }
         }
@@ -342,22 +499,71 @@ fun SpeedSheet(
 }
 
 @Composable
-fun VideoInfoSheet(
-    info: VideoInfoSnapshot,
+fun VideoQueueSheet(
+    currentMediaKey: String,
+    onPlayVideo: (VideoItem) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val queue by AudioQueueManager.videoQueue.collectAsStateWithLifecycle()
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = OledSurfaceContainer) {
+        Column(modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+            Text("Up Next Queue (${queue.size})", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+            if (queue.isEmpty()) {
+                Text("No items in queue.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(16.dp))
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    itemsIndexed(queue, key = { idx, v -> "${idx}_${v.mediaKey}" }) { idx, item ->
+                        val isCurrent = item.mediaKey == currentMediaKey
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else OledSurfaceHigh)
+                                .clickable { onPlayVideo(item); onDismiss() }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(item.cleanTitle.ifBlank { item.title }, style = MaterialTheme.typography.bodyMedium.copy(color = if (isCurrent) MaterialTheme.colorScheme.primary else Color.White, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(item.formattedDuration, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = { AudioQueueManager.moveVideoQueueItem(idx, idx - 1) }, enabled = idx > 0, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Rounded.ArrowUpward, "Up", modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(onClick = { AudioQueueManager.moveVideoQueueItem(idx, idx + 1) }, enabled = idx < queue.lastIndex, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Rounded.ArrowDownward, "Down", modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(onClick = { AudioQueueManager.removeVideoQueueItem(idx) }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Rounded.Close, "Remove", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun VideoInfoSheet(info: VideoInfoSnapshot, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = OledSurfaceContainer) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.Info, null, tint = MaterialTheme.colorScheme.primary)
-                Text("Video Properties & Codec Inspector", style = MaterialTheme.typography.titleLarge)
+                Text("Codec & Thermal Inspector", style = MaterialTheme.typography.titleLarge)
+            }
+            if (info.isThermalHot) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0x33F43F5E)).padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Rounded.Warning, null, tint = Color(0xFFF43F5E), modifier = Modifier.size(18.dp))
+                    Text("Battery is warm (${info.batteryTempC}). Consider lowering AI Upscale tier.", style = MaterialTheme.typography.labelSmall.copy(color = Color(0xFFFFB4AB)))
+                }
             }
             HorizontalDivider(color = OledBorder)
             InfoRow("Raw Filename", info.rawFilename)
@@ -372,6 +578,8 @@ fun VideoInfoSheet(
             InfoRow("Color Primaries", info.colorPrimaries)
             InfoRow("Dynamic Range", info.hdrFormat)
             InfoRow("HW Decoder", info.hwdec)
+            InfoRow("Dropped Frames", "VO: ${info.droppedFrames} · Dec: ${info.decoderDroppedFrames}")
+            InfoRow("Battery Temp", info.batteryTempC)
             HorizontalDivider(color = OledBorder)
             InfoRow("Audio Codec", info.audioCodec)
             InfoRow("Channels", info.audioChannels)
@@ -389,6 +597,7 @@ fun VideoInfoSheet(
 fun ToolsSheet(
     state: PlayerUiState,
     onSetSpeed: (Double) -> Unit,
+    onAddBookmark: () -> Unit,
     onFrameBack: () -> Unit,
     onFrameForward: () -> Unit,
     onScreenshot: (Boolean) -> Unit,
@@ -411,6 +620,12 @@ fun ToolsSheet(
                 items(speedPresets) { preset ->
                     FilterChip(selected = kotlin.math.abs(state.speed - preset) < 0.02, onClick = { onSetSpeed(preset) }, label = { Text("${preset}x") })
                 }
+            }
+
+            Button(onClick = { onAddBookmark(); onDismiss() }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Icon(Icons.Rounded.BookmarkAdd, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Add Scene Bookmark at Current Time")
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -483,6 +698,7 @@ fun SleepTimerSheet(
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = OledSurfaceContainer) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Sleep Timer", style = MaterialTheme.typography.titleLarge)
+            Text("Gently fades audio out over the final 5 seconds.", style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(4.dp))
             CompactOptionRow("Off", state.sleepTimerMinutesLeft == null && !state.sleepAtEndOfVideo) { onSelectMinutes(null); onDismiss() }
             listOf(15, 30, 45, 60, 90).forEach { mins ->
@@ -494,24 +710,65 @@ fun SleepTimerSheet(
 }
 
 @Composable
-fun ChapterPickerSheet(
+fun ChapterAndBookmarksSheet(
     chapters: List<ChapterInfo>,
+    bookmarks: List<BookmarkItem>,
     onSelectChapter: (ChapterInfo) -> Unit,
+    onSelectBookmark: (BookmarkItem) -> Unit,
+    onAddBookmark: () -> Unit,
+    onDeleteBookmark: (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var tab by remember { mutableIntStateOf(if (chapters.isNotEmpty()) 0 else 1) }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = OledSurfaceContainer) {
-        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-            Text("Chapters", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-            LazyColumn {
-                items(chapters, key = { it.index }) { chapter ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clickable { onSelectChapter(chapter) }.padding(horizontal = 20.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(Formatters.formatDurationSeconds(chapter.startSeconds), style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary, fontFeatureSettings = "tnum"), modifier = Modifier.width(64.dp))
-                        Text(chapter.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        if (chapter.isSkipTarget) {
-                            Text("SKIP", style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary), modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)).padding(horizontal = 6.dp, vertical = 2.dp))
+        Column(modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).padding(bottom = 24.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("Chapters (${chapters.size})") })
+                FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("Bookmarks (${bookmarks.size})") })
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onAddBookmark) {
+                    Icon(Icons.Rounded.BookmarkAdd, "Add Bookmark", tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+            if (tab == 0) {
+                if (chapters.isEmpty()) {
+                    Text("No embedded chapters found.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(20.dp))
+                } else {
+                    LazyColumn {
+                        items(chapters, key = { it.index }) { chapter ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable { onSelectChapter(chapter) }.padding(horizontal = 20.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(Formatters.formatDurationSeconds(chapter.startSeconds), style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary, fontFeatureSettings = "tnum"), modifier = Modifier.width(64.dp))
+                                Text(chapter.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                if (chapter.isSkipTarget) {
+                                    Text("SKIP", style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary), modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)).padding(horizontal = 6.dp, vertical = 2.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                if (bookmarks.isEmpty()) {
+                    Text("Tap the bookmark icon above to save favorite timestamps.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(20.dp))
+                } else {
+                    LazyColumn {
+                        items(bookmarks, key = { it.id }) { bm ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable { onSelectBookmark(bm) }.padding(horizontal = 20.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(Formatters.formatDurationMs(bm.timestampMs), style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary, fontFeatureSettings = "tnum"), modifier = Modifier.width(64.dp))
+                                Text(bm.label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                IconButton(onClick = { onDeleteBookmark(bm.id) }) {
+                                    Icon(Icons.Rounded.Delete, "Delete bookmark", modifier = Modifier.size(18.dp))
+                                }
+                            }
                         }
                     }
                 }

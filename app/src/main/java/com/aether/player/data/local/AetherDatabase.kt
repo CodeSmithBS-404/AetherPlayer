@@ -8,6 +8,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface VaultDao {
@@ -21,19 +22,36 @@ interface VaultDao {
     suspend fun deleteById(id: String)
 }
 
+@Dao
+interface BookmarkDao {
+    @Query("SELECT * FROM bookmarks WHERE media_key = :mediaKey ORDER BY timestamp_ms ASC")
+    fun observeForMedia(mediaKey: String): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT * FROM bookmarks WHERE media_key = :mediaKey ORDER BY timestamp_ms ASC")
+    suspend fun getForMedia(mediaKey: String): List<BookmarkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(bookmark: BookmarkEntity): Long
+
+    @Query("DELETE FROM bookmarks WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
 @Database(
     entities = [
         VideoEntity::class,
         VideoFtsEntity::class,
         VideoPlaybackStateEntity::class,
         VaultItemEntity::class,
+        BookmarkEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class AetherDatabase : RoomDatabase() {
     abstract fun videoDao(): VideoDao
     abstract fun vaultDao(): VaultDao
+    abstract fun bookmarkDao(): BookmarkDao
 
     companion object {
         private const val DB_NAME = "aether_player.db"

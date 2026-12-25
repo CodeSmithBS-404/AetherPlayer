@@ -10,16 +10,21 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.aether.player.core.model.AdaptiveOrientationWeights
 import com.aether.player.core.model.AppSettings
+import com.aether.player.core.model.AudioDspPreset
 import com.aether.player.core.model.AudioOutputMode
 import com.aether.player.core.model.BackgroundPlayMode
 import com.aether.player.core.model.BluetoothAudioProfile
+import com.aether.player.core.model.CustomEqPreset
+import com.aether.player.core.model.DefaultOrientation
 import com.aether.player.core.model.GlobalSortConfig
 import com.aether.player.core.model.GlobalSortField
 import com.aether.player.core.model.HwDecMode
+import com.aether.player.core.model.LibraryViewMode
 import com.aether.player.core.model.NetworkProtocol
 import com.aether.player.core.model.NetworkServer
 import com.aether.player.core.model.OledAccent
 import com.aether.player.core.model.SortDirection
+import com.aether.player.core.model.UpscalePreset
 import com.aether.player.core.model.VideoQualityMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -35,6 +40,7 @@ class UserPreferences(private val context: Context) {
         val sortDir = enumOrDefault(prefs[KEY_GLOBAL_SORT_DIR], SortDirection.DESC)
         AppSettings(
             globalSort = GlobalSortConfig(field = sortField, direction = sortDir),
+            libraryViewMode = enumOrDefault(prefs[KEY_LIBRARY_VIEW_MODE], LibraryViewMode.LIST),
             backgroundPlayMode = enumOrDefault(prefs[KEY_BG_MODE], BackgroundPlayMode.ALWAYS),
             idleStopMinutes = prefs[KEY_IDLE_STOP_MIN] ?: 3,
             gesturesEnabled = prefs[KEY_GESTURES_ENABLED] ?: true,
@@ -43,12 +49,14 @@ class UserPreferences(private val context: Context) {
             volumeBoostEnabled = prefs[KEY_VOLUME_BOOST] ?: true,
             autoMatchFrameRate = prefs[KEY_MATCH_FPS] ?: true,
             autoAdaptiveOrientation = prefs[KEY_ADAPTIVE_ORIENT] ?: true,
-            defaultOrientation = enumOrDefault(prefs[KEY_DEFAULT_ORIENT], com.aether.player.core.model.DefaultOrientation.AUTO_BY_RATIO),
-            videoQualityMode = enumOrDefault(prefs[KEY_QUALITY_MODE], VideoQualityMode.BATTERY_SAVER),
-            upscalePreset = enumOrDefault(prefs[KEY_UPSCALE_PRESET], com.aether.player.core.model.UpscalePreset.OFF),
-            debandEnabled = prefs[KEY_DEBAND] ?: false,
+            defaultOrientation = enumOrDefault(prefs[KEY_DEFAULT_ORIENT], DefaultOrientation.AUTO_BY_RATIO),
+            videoQualityMode = enumOrDefault(prefs[KEY_QUALITY_MODE], VideoQualityMode.QUALITY),
+            upscalePreset = enumOrDefault(prefs[KEY_UPSCALE_PRESET], UpscalePreset.AI_BALANCED_HD),
+            renderProfile = prefs[KEY_RENDER_PROFILE] ?: "auto",
+            debandEnabled = prefs[KEY_DEBAND] ?: true,
             hwdecMode = enumOrDefault(prefs[KEY_HWDEC_MODE], HwDecMode.HW_PLUS),
             audioOutputMode = enumOrDefault(prefs[KEY_AO_MODE], AudioOutputMode.AUDIOTRACK),
+            audioDspPreset = enumOrDefault(prefs[KEY_AUDIO_DSP_PRESET], AudioDspPreset.CINEMA_SPATIAL),
             oledAccent = enumOrDefault(prefs[KEY_OLED_ACCENT], OledAccent.CYAN),
             autoSkipIntroHint = prefs[KEY_SKIP_INTRO] ?: true,
             autoPlayNext = prefs[KEY_AUTO_PLAY_NEXT] ?: true,
@@ -62,6 +70,7 @@ class UserPreferences(private val context: Context) {
             subCharset = prefs[KEY_SUB_CHARSET] ?: "auto",
             adaptiveWeights = parseAdaptiveWeights(prefs[KEY_ADAPTIVE_WEIGHTS]),
             bluetoothProfiles = parseBluetoothProfiles(prefs[KEY_BT_PROFILES]),
+            customEqPresets = parseCustomEqPresets(prefs[KEY_CUSTOM_EQ_PRESETS]),
             networkServers = parseNetworkServers(prefs[KEY_NETWORK_SERVERS]),
         )
     }
@@ -73,6 +82,7 @@ class UserPreferences(private val context: Context) {
         it[KEY_GLOBAL_SORT_DIR] = config.direction.name
     }
 
+    suspend fun setLibraryViewMode(mode: LibraryViewMode) = edit { it[KEY_LIBRARY_VIEW_MODE] = mode.name }
     suspend fun setBackgroundPlayMode(mode: BackgroundPlayMode) = edit { it[KEY_BG_MODE] = mode.name }
     suspend fun setIdleStopMinutes(minutes: Int) = edit { it[KEY_IDLE_STOP_MIN] = minutes }
     suspend fun setGesturesEnabled(enabled: Boolean) = edit { it[KEY_GESTURES_ENABLED] = enabled }
@@ -81,12 +91,14 @@ class UserPreferences(private val context: Context) {
     suspend fun setVolumeBoostEnabled(enabled: Boolean) = edit { it[KEY_VOLUME_BOOST] = enabled }
     suspend fun setAutoMatchFrameRate(enabled: Boolean) = edit { it[KEY_MATCH_FPS] = enabled }
     suspend fun setAutoAdaptiveOrientation(enabled: Boolean) = edit { it[KEY_ADAPTIVE_ORIENT] = enabled }
-    suspend fun setDefaultOrientation(orient: com.aether.player.core.model.DefaultOrientation) = edit { it[KEY_DEFAULT_ORIENT] = orient.name }
+    suspend fun setDefaultOrientation(orient: DefaultOrientation) = edit { it[KEY_DEFAULT_ORIENT] = orient.name }
     suspend fun setVideoQualityMode(mode: VideoQualityMode) = edit { it[KEY_QUALITY_MODE] = mode.name }
-    suspend fun setUpscalePreset(preset: com.aether.player.core.model.UpscalePreset) = edit { it[KEY_UPSCALE_PRESET] = preset.name }
+    suspend fun setUpscalePreset(preset: UpscalePreset) = edit { it[KEY_UPSCALE_PRESET] = preset.name }
+    suspend fun setRenderProfile(profile: String) = edit { it[KEY_RENDER_PROFILE] = profile }
     suspend fun setDebandEnabled(enabled: Boolean) = edit { it[KEY_DEBAND] = enabled }
     suspend fun setHwDecMode(mode: HwDecMode) = edit { it[KEY_HWDEC_MODE] = mode.name }
     suspend fun setAudioOutputMode(mode: AudioOutputMode) = edit { it[KEY_AO_MODE] = mode.name }
+    suspend fun setAudioDspPreset(preset: AudioDspPreset) = edit { it[KEY_AUDIO_DSP_PRESET] = preset.name }
     suspend fun setOledAccent(accent: OledAccent) = edit { it[KEY_OLED_ACCENT] = accent.name }
     suspend fun setAutoSkipIntroHint(enabled: Boolean) = edit { it[KEY_SKIP_INTRO] = enabled }
     suspend fun setAutoPlayNext(enabled: Boolean) = edit { it[KEY_AUTO_PLAY_NEXT] = enabled }
@@ -95,6 +107,28 @@ class UserPreferences(private val context: Context) {
     suspend fun setSubBorderSize(size: Float) = edit { it[KEY_SUB_BORDER_SIZE] = size }
     suspend fun setSubPos(pos: Int) = edit { it[KEY_SUB_POS] = pos }
     suspend fun setSubCharset(charset: String) = edit { it[KEY_SUB_CHARSET] = charset }
+
+    suspend fun saveCustomEqPreset(preset: CustomEqPreset) = edit { prefs ->
+        val current = parseCustomEqPresets(prefs[KEY_CUSTOM_EQ_PRESETS]).toMutableList()
+        current.removeAll { it.name.equals(preset.name, ignoreCase = true) }
+        current.add(preset)
+        val arr = JSONArray()
+        current.forEach { p ->
+            val bands = JSONArray().apply { p.bandsDb.forEach { put(it) } }
+            arr.put(JSONObject().put("n", p.name).put("b", bands))
+        }
+        prefs[KEY_CUSTOM_EQ_PRESETS] = arr.toString()
+    }
+
+    suspend fun deleteCustomEqPreset(name: String) = edit { prefs ->
+        val current = parseCustomEqPresets(prefs[KEY_CUSTOM_EQ_PRESETS]).filterNot { it.name == name }
+        val arr = JSONArray()
+        current.forEach { p ->
+            val bands = JSONArray().apply { p.bandsDb.forEach { put(it) } }
+            arr.put(JSONObject().put("n", p.name).put("b", bands))
+        }
+        prefs[KEY_CUSTOM_EQ_PRESETS] = arr.toString()
+    }
 
     suspend fun saveAdaptiveWeights(weights: AdaptiveOrientationWeights) = edit {
         val obj = JSONObject()
@@ -120,9 +154,7 @@ class UserPreferences(private val context: Context) {
         }
     }
 
-    suspend fun setCustomShaderEnabled(enabled: Boolean) = edit {
-        it[KEY_SHADER_ENABLED] = enabled
-    }
+    suspend fun setCustomShaderEnabled(enabled: Boolean) = edit { it[KEY_SHADER_ENABLED] = enabled }
 
     suspend fun upsertBluetoothProfile(profile: BluetoothAudioProfile) = edit { prefs ->
         val current = parseBluetoothProfiles(prefs[KEY_BT_PROFILES]).toMutableList()
@@ -155,6 +187,21 @@ class UserPreferences(private val context: Context) {
     private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T =
         enumValues<T>().firstOrNull { it.name == raw } ?: default
 
+    private fun parseCustomEqPresets(raw: String?): List<CustomEqPreset> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            List(arr.length()) { i ->
+                val obj = arr.getJSONObject(i)
+                val bArr = obj.getJSONArray("b")
+                CustomEqPreset(
+                    name = obj.getString("n"),
+                    bandsDb = List(bArr.length()) { j -> bArr.getInt(j) },
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
     private fun parseAdaptiveWeights(raw: String?): AdaptiveOrientationWeights {
         if (raw.isNullOrBlank()) return AdaptiveOrientationWeights()
         return runCatching {
@@ -177,11 +224,7 @@ class UserPreferences(private val context: Context) {
             val arr = JSONArray(raw)
             List(arr.length()) { i ->
                 val obj = arr.getJSONObject(i)
-                BluetoothAudioProfile(
-                    deviceKey = obj.getString("k"),
-                    deviceName = obj.getString("n"),
-                    delayMs = obj.getLong("d"),
-                )
+                BluetoothAudioProfile(obj.getString("k"), obj.getString("n"), obj.getLong("d"))
             }
         }.getOrDefault(emptyList())
     }
@@ -235,6 +278,7 @@ class UserPreferences(private val context: Context) {
     private companion object {
         val KEY_GLOBAL_SORT_FIELD = stringPreferencesKey("global_sort_field")
         val KEY_GLOBAL_SORT_DIR = stringPreferencesKey("global_sort_dir")
+        val KEY_LIBRARY_VIEW_MODE = stringPreferencesKey("library_view_mode")
         val KEY_BG_MODE = stringPreferencesKey("bg_play_mode")
         val KEY_IDLE_STOP_MIN = intPreferencesKey("idle_stop_min")
         val KEY_GESTURES_ENABLED = booleanPreferencesKey("gestures_enabled")
@@ -245,11 +289,13 @@ class UserPreferences(private val context: Context) {
         val KEY_ADAPTIVE_ORIENT = booleanPreferencesKey("adaptive_orient")
         val KEY_DEFAULT_ORIENT = stringPreferencesKey("default_orient")
         val KEY_UPSCALE_PRESET = stringPreferencesKey("upscale_preset")
+        val KEY_RENDER_PROFILE = stringPreferencesKey("render_profile")
         val KEY_ADAPTIVE_WEIGHTS = stringPreferencesKey("adaptive_orient_weights")
         val KEY_QUALITY_MODE = stringPreferencesKey("quality_mode")
         val KEY_DEBAND = booleanPreferencesKey("deband")
         val KEY_HWDEC_MODE = stringPreferencesKey("hwdec_mode")
         val KEY_AO_MODE = stringPreferencesKey("ao_mode")
+        val KEY_AUDIO_DSP_PRESET = stringPreferencesKey("audio_dsp_preset")
         val KEY_OLED_ACCENT = stringPreferencesKey("oled_accent")
         val KEY_SKIP_INTRO = booleanPreferencesKey("skip_intro")
         val KEY_AUTO_PLAY_NEXT = booleanPreferencesKey("auto_play_next")
@@ -262,6 +308,7 @@ class UserPreferences(private val context: Context) {
         val KEY_SUB_POS = intPreferencesKey("sub_pos")
         val KEY_SUB_CHARSET = stringPreferencesKey("sub_charset")
         val KEY_BT_PROFILES = stringPreferencesKey("bt_profiles")
+        val KEY_CUSTOM_EQ_PRESETS = stringPreferencesKey("custom_eq_presets")
         val KEY_NETWORK_SERVERS = stringPreferencesKey("network_servers")
     }
 }

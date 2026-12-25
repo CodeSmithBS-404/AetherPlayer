@@ -8,7 +8,7 @@ plugins {
 
 val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
 val appVersionCode = ciRunNumber + 100
-val appVersionName = "2.0.$ciRunNumber"
+val appVersionName = "3.0.$ciRunNumber"
 
 android {
     namespace = "com.aether.player"

@@ -106,3 +106,21 @@ data class VaultItemEntity(
     @ColumnInfo(name = "date_hidden_ms")
     val dateHiddenMs: Long,
 )
+
+/**
+ * Per-video timestamp markers (Scene Bookmarks) stored in Room DB.
+ */
+@Entity(tableName = "bookmarks")
+data class BookmarkEntity(
+    @PrimaryKey(autoGenerate = true)
+    @ColumnInfo(name = "id")
+    val id: Long = 0L,
+    @ColumnInfo(name = "media_key")
+    val mediaKey: String,
+    @ColumnInfo(name = "timestamp_ms")
+    val timestampMs: Long,
+    @ColumnInfo(name = "label")
+    val label: String,
+    @ColumnInfo(name = "created_at_ms")
+    val createdAtMs: Long,
+)
