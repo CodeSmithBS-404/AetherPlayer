@@ -428,6 +428,20 @@ fun SettingsScreen(
                     SettingsSwitch("Intro / Outro Skip Chip", "Auto-detect OP/ED/Intro MKV chapters", settings.autoSkipIntroHint) {
                         scope.launch { prefs.setAutoSkipIntroHint(it) }
                     }
+                    SettingsSwitch("Auto-Generate Chapters", "Detect scene breaks for videos >= 5 min without embedded chapters", settings.autoChaptersEnabled) {
+                        scope.launch { prefs.setAutoChaptersEnabled(it) }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val removed = com.aether.player.player.AutoChapterGenerator.clearCache(context)
+                            Toast.makeText(context, "Cleared $removed cached auto-chapter file(s)", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Delete, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Clear Auto-Chapter Cache", maxLines = 1, softWrap = false)
+                    }
                     SettingsSwitch("Auto-Resume After Screen Unlock", "Resumes seamlessly when unlocking the screen if it was playing", settings.autoResumeAfterUnlock) {
                         scope.launch { prefs.setAutoResumeAfterUnlock(it) }
                     }

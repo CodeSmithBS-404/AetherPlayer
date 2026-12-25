@@ -198,6 +198,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var loadedKey: String? = null
     private var loadedFolderName: String = ""
     private var chapterIndex = ChapterSegmentIndex(emptyList())
+    private var autoChapterJob: Job? = null
+    @Volatile private var autoChapterLoadedForKey: String = ""
+    @Volatile private var hasEmbeddedChapters: Boolean = false
+    private val scrubExtractor = ScrubThumbnailExtractor(app)
+    val scrubPreviewBitmap: StateFlow<android.graphics.Bitmap?> = scrubExtractor.previewBitmap
     @Volatile private var prefetchTriggeredForKey: String = ""
     private var activeSurface: Surface? = null
     private var speedBeforeHold: Double = 1.0
@@ -428,6 +433,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 startSec = startSec,
                 requireSurface = !audioOnly,
             )
+            autoChapterJob?.cancel()
+            autoChapterLoadedForKey = ""
+            hasEmbeddedChapters = false
+            if (!audioOnly && !isVault) {
+                scrubExtractor.prepare(targetUri, videoItem?.filePath)
+            } else {
+                scrubExtractor.resetSource()
+            }
             if (!audioOnly) {
                 startRenderWatchdog()
                 startAiGovernorLoop()
@@ -636,8 +649,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             engine.chapterListFlow().collect { node ->
                 val parsed = MpvPlayerEngine.parseChapterList(node)
-                chapterIndex = ChapterSegmentIndex(parsed)
-                _uiState.update { it.copy(chapters = parsed) }
+                if (parsed.isNotEmpty()) {
+                    hasEmbeddedChapters = true
+                    autoChapterJob?.cancel()
+                    chapterIndex = ChapterSegmentIndex(parsed)
+                    _uiState.update { it.copy(chapters = parsed) }
+                } else if (!hasEmbeddedChapters) {
+                    maybeGenerateAutoChapters()
+                }
             }
         }
 
@@ -705,6 +724,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                             applyAutoUpscaleWithCache()
                             startStallWatchdog()
                             scheduleFirstFrameFallbackReveal()
+                            maybeGenerateAutoChapters()
                         } else {
                             revealFirstFrame()
                         }
@@ -1303,6 +1323,46 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onSeekDragStateChanged(dragging: Boolean) {
         isUserDraggingSeekBar = dragging
+        if (!dragging) {
+            scrubExtractor.clearPreview()
+        }
+    }
+
+    private fun maybeGenerateAutoChapters() {
+        val s = _uiState.value
+        if (s.isAudioOnly || hasEmbeddedChapters || !s.settings.autoChaptersEnabled) return
+        val key = s.mediaKey
+        if (key.isBlank() || autoChapterLoadedForKey == key) return
+        val dur = s.durationSec.takeIf { it > 0.0 } ?: engine.getDurationSeconds()
+        if (dur < AutoChapterGenerator.MIN_DURATION_SEC) return
+        if (s.chapters.isNotEmpty()) return
+        val uri = engine.currentMediaUri.orEmpty()
+        val pathHint = s.filePath.takeIf { it.isNotBlank() }
+        if (uri.isBlank() && pathHint == null) return
+
+        autoChapterLoadedForKey = key
+        autoChapterJob?.cancel()
+        autoChapterJob = viewModelScope.launch(Dispatchers.IO) {
+            val fileSize = pathHint?.let { runCatching { File(it).length() }.getOrDefault(0L) } ?: 0L
+            val generated = AutoChapterGenerator.generateOrLoad(
+                context = app,
+                sourceUriOrPath = uri.ifBlank { pathHint.orEmpty() },
+                filePathHint = pathHint,
+                fileSizeBytes = fileSize,
+                durationSec = dur,
+            )
+            if (generated.isNotEmpty() && !hasEmbeddedChapters && _uiState.value.mediaKey == key) {
+                chapterIndex = ChapterSegmentIndex(generated)
+                val curIdx = chapterIndex.findChapterPosition(_positionSec.value).coerceAtLeast(0)
+                _uiState.update { it.copy(chapters = generated, currentChapterIndex = curIdx) }
+            }
+        }
+    }
+
+    fun requestScrubPreview(seconds: Double) {
+        if (!_uiState.value.isAudioOnly) {
+            scrubExtractor.requestFrame(seconds)
+        }
     }
 
     fun togglePlayPause() { viewModelScope.launch { engine.togglePlayPause(); scheduleAutoHide() } }
@@ -1326,6 +1386,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         seekLockUntilMs = now + 300L
         _positionSec.value = safe
         _uiState.update { it.copy(currentPositionSec = safe) }
+        if (isUserDraggingSeekBar && !_uiState.value.isAudioOnly) {
+            scrubExtractor.requestFrame(safe)
+        }
         if (now - lastKeyframeSeekMs < 120L) return
         lastKeyframeSeekMs = now
         viewModelScope.launch(Dispatchers.IO) {
@@ -1927,6 +1990,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        autoChapterJob?.cancel()
+        scrubExtractor.release()
         btMonitor.stop()
         cropProbeJob?.cancel()
         sleepTimerJob?.cancel()

@@ -438,6 +438,7 @@ data class AppSettings(
     val themeMode: AppThemeMode = AppThemeMode.OLED_BLACK,
     val autoAiUpscale: Boolean = true,
     val autoSkipIntroHint: Boolean = true,
+    val autoChaptersEnabled: Boolean = true,
     val autoPlayNext: Boolean = true,
     val autoResumeAfterUnlock: Boolean = true,
     val networkCacheMb: Int = 128,

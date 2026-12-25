@@ -5,10 +5,14 @@ project("aether_native" LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+find_package(oboe REQUIRED CONFIG)
+find_library(log-lib log)
+find_library(android-lib android)
+
 add_library(
     aether_native
     SHARED
-    aether_native_bridge.cpp
+    aether_native_core.cpp
 )
 
 target_compile_options(
@@ -20,11 +24,9 @@ target_compile_options(
     -Wextra
 )
 
-find_library(log-lib log)
-find_library(android-lib android)
-
 target_link_libraries(
     aether_native
+    oboe::oboe
     ${android-lib}
     ${log-lib}
 )

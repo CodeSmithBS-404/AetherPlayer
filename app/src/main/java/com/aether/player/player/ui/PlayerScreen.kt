@@ -605,6 +605,8 @@ fun PlayerScreen(
                 onSelectUpscaleStrength = viewModel::setUpscaleStrength,
                 onJumpToChapter = viewModel::jumpToChapter,
                 onSeekDragStateChanged = viewModel::onSeekDragStateChanged,
+                scrubPreviewBitmapFlow = viewModel.scrubPreviewBitmap,
+                onRequestScrubPreview = viewModel::requestScrubPreview,
                 onToggleCompareBypass = viewModel::toggleCompareBypass,
                 onSetCompareBypass = viewModel::setCompareBypass,
                 onToggleDeband = viewModel::toggleDeband,

@@ -67,6 +67,7 @@ class UserPreferences(private val context: Context) {
             themeMode = enumOrDefault(prefs[KEY_THEME_MODE], AppThemeMode.OLED_BLACK),
             autoAiUpscale = prefs[KEY_AUTO_AI_UPSCALE] ?: true,
             autoSkipIntroHint = prefs[KEY_SKIP_INTRO] ?: true,
+            autoChaptersEnabled = prefs[KEY_AUTO_CHAPTERS] ?: true,
             autoPlayNext = prefs[KEY_AUTO_PLAY_NEXT] ?: true,
             autoResumeAfterUnlock = prefs[KEY_AUTO_RESUME_UNLOCK] ?: true,
             networkCacheMb = prefs[KEY_NET_CACHE_MB] ?: 64,
@@ -129,6 +130,7 @@ class UserPreferences(private val context: Context) {
     suspend fun setThemeMode(mode: AppThemeMode) = edit { it[KEY_THEME_MODE] = mode.name }
     suspend fun setAutoAiUpscale(enabled: Boolean) = edit { it[KEY_AUTO_AI_UPSCALE] = enabled }
     suspend fun setAutoSkipIntroHint(enabled: Boolean) = edit { it[KEY_SKIP_INTRO] = enabled }
+    suspend fun setAutoChaptersEnabled(enabled: Boolean) = edit { it[KEY_AUTO_CHAPTERS] = enabled }
     suspend fun setAutoPlayNext(enabled: Boolean) = edit { it[KEY_AUTO_PLAY_NEXT] = enabled }
     suspend fun setAutoResumeAfterUnlock(enabled: Boolean) = edit { it[KEY_AUTO_RESUME_UNLOCK] = enabled }
     suspend fun setNetworkCacheMb(mb: Int) = edit { it[KEY_NET_CACHE_MB] = mb }
@@ -339,6 +341,7 @@ class UserPreferences(private val context: Context) {
         val KEY_THEME_MODE = stringPreferencesKey("app_theme_mode")
         val KEY_AUTO_AI_UPSCALE = booleanPreferencesKey("auto_ai_upscale")
         val KEY_SKIP_INTRO = booleanPreferencesKey("skip_intro")
+        val KEY_AUTO_CHAPTERS = booleanPreferencesKey("auto_chapters_enabled")
         val KEY_AUTO_PLAY_NEXT = booleanPreferencesKey("auto_play_next")
         val KEY_NET_CACHE_MB = intPreferencesKey("net_cache_mb")
         val KEY_SHADER_PATH = stringPreferencesKey("shader_path")

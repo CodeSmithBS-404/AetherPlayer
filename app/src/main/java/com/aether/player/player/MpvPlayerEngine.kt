@@ -334,6 +334,9 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         instance.setOptionString("sigmoid-upscaling", "yes")
         instance.setOptionString("dither-depth", "auto")
         instance.setOptionString("tone-mapping", activeToneMapping)
+        if (hasVulkan) {
+            instance.setOptionString("hdr-compute-peak", "yes")
+        }
         instance.setOptionString("deband", "yes")
         instance.setOptionString("deband-iterations", "2")
         instance.setOptionString("deband-threshold", "48")
@@ -342,9 +345,13 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         instance.setOptionString("hr-seek", "no")
         instance.setOptionString("audio-stream-silence", "yes")
 
-        // GUARANTEED CLEAN ANDROID AUDIO BASELINE (zero soxr, zero bs2b, zero forced rate, empty af!)
-        instance.setOptionString("ao", settings.audioOutputMode.mpvValue)
-        instance.setOptionString("audio-buffer", "0.25")
+        // Low-latency audio tuned from Oboe native burst probe (aaudio primary when supported)
+        val audioProfile = AetherNativeBridge.probeHardwareAudioProfile()
+        val targetAo = if (audioProfile.aaudioSupported) "aaudio,audiotrack" else settings.audioOutputMode.mpvValue
+        val tunedBuffer = String.format(Locale.US, "%.2f", audioProfile.recommendedAudioBufferSec)
+        instance.setOptionString("ao", targetAo)
+        instance.setOptionString("audio-buffer", tunedBuffer)
+        Log.i("AetherPlaybackEngine", "Audio configured ao=$targetAo buffer=${tunedBuffer}s (sr=${audioProfile.sampleRateHz} burst=${audioProfile.framesPerBurst} aaudio=${audioProfile.aaudioSupported})")
         instance.setOptionString("aid", "auto")
         instance.setOptionString("mute", "no")
         instance.setOptionString("volume", "100")
@@ -882,14 +889,28 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         runCatching { instance.detachSurface() }
     }
 
-    fun applyDisplayFrameRate(surface: Surface, fps: Double, enabled: Boolean) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !surface.isValid) return
-        val targetFps = if (enabled && fps in 15.0..144.0) fps.toFloat() else 0f
+    fun applyDisplayFrameRate(
+        surface: Surface,
+        fps: Double,
+        enabled: Boolean,
+        supportedRates: FloatArray = floatArrayOf(60f, 90f, 96f, 120f),
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !AetherNativeBridge.isNativeSurfaceValid(surface)) return
+        val targetFps = if (enabled && fps in 15.0..144.0) {
+            AetherNativeBridge.computeOptimalDisplayRefreshRate(fps.toFloat(), supportedRates)
+        } else 0f
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                surface.setFrameRate(targetFps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS)
+                surface.setFrameRate(
+                    if (targetFps > 0f) fps.toFloat() else 0f,
+                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+                )
             } else {
-                surface.setFrameRate(targetFps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                surface.setFrameRate(
+                    if (targetFps > 0f) fps.toFloat() else 0f,
+                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                )
             }
         }
     }

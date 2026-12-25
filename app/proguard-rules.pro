@@ -1,12 +1,14 @@
 # --- libmpv & midasvo JNI callbacks ---
 -keep class dev.jdtech.mpv.** { *; }
+-keep class is.xyz.mpv.** { *; }
+-dontwarn is.xyz.mpv.**
 -keep class io.github.midasvo.** { *; }
 -keep interface dev.jdtech.mpv.MPVLib$EventObserver { *; }
 -keep interface dev.jdtech.mpv.MPVLib$LogObserver { *; }
 -keep interface dev.jdtech.mpv.MpvStream { *; }
 -keep interface dev.jdtech.mpv.MpvStreamProvider { *; }
 
-# --- AetherNative C++20 NDK Bridge & Compose Models ---
+# --- AetherNative C++20 + Oboe NDK Bridge & Compose Models ---
 -keep class com.aether.player.core.nativebridge.AetherNativeBridge { *; }
 -keep class com.aether.player.core.model.** { *; }
 

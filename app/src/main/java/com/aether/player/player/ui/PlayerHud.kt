@@ -90,9 +90,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -162,6 +164,8 @@ fun PlayerHud(
     onSelectUpscaleStrength: (UpscaleStrength) -> Unit = {},
     onJumpToChapter: (ChapterInfo) -> Unit = { ch -> onSeekTo(ch.startSeconds) },
     onSeekDragStateChanged: (Boolean) -> Unit = {},
+    scrubPreviewBitmapFlow: StateFlow<android.graphics.Bitmap?>? = null,
+    onRequestScrubPreview: (Double) -> Unit = {},
     onToggleCompareBypass: () -> Unit,
     onSetCompareBypass: (Boolean) -> Unit = {},
     onToggleDeband: () -> Unit,
@@ -454,6 +458,8 @@ fun PlayerHud(
                             seekJumpSeq = state.seekJumpSeq,
                             durationSec = state.durationSec,
                             chapters = state.chapters,
+                            scrubPreviewBitmapFlow = scrubPreviewBitmapFlow,
+                            onRequestScrubPreview = onRequestScrubPreview,
                             onDragStateChanged = onSeekDragStateChanged,
                             onSeekFast = onSeekFast,
                             onSeekExact = onSeekTo,
@@ -665,11 +671,14 @@ private fun ThickCapsuleSeekBar(
     seekJumpSeq: Long,
     durationSec: Double,
     chapters: List<ChapterInfo>,
+    scrubPreviewBitmapFlow: StateFlow<android.graphics.Bitmap?>? = null,
+    onRequestScrubPreview: (Double) -> Unit = {},
     onDragStateChanged: (Boolean) -> Unit,
     onSeekFast: (Double) -> Unit,
     onSeekExact: (Double) -> Unit,
 ) {
     val livePosSec by positionFlow.collectAsStateWithLifecycle()
+    val previewBmp = scrubPreviewBitmapFlow?.collectAsStateWithLifecycle()?.value
     val haptic = LocalHapticFeedback.current
     val safeDuration = durationSec.coerceAtLeast(1.0)
     var isUserSeeking by remember { mutableStateOf(false) }
@@ -705,20 +714,68 @@ private fun ThickCapsuleSeekBar(
     val primaryColor = MaterialTheme.colorScheme.primary
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (isUserSeeking) {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Row(
+        AnimatedVisibility(
+            visible = isUserSeeking,
+            enter = fadeIn(tween(120, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(150, easing = FastOutSlowInEasing)),
+        ) {
+            val density = LocalDensity.current
+            val cardWidthPx = with(density) { 148.dp.toPx() }
+            val thumbOffsetX = ((trackWidthPx * displayFraction) - cardWidthPx / 2f)
+                .coerceIn(0f, (trackWidthPx - cardWidthPx).coerceAtLeast(0f))
+            val thumbOffsetDp = with(density) { thumbOffsetX.toDp() }
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Column(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xE0070A12))
-                        .border(0.75.dp, primaryColor.copy(alpha = 0.45f), RoundedCornerShape(50))
-                        .padding(horizontal = 12.dp, vertical = 3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .offset(x = thumbOffsetDp)
+                        .width(148.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xE608080F))
+                        .border(1.dp, primaryColor.copy(alpha = 0.50f), RoundedCornerShape(12.dp))
+                        .padding(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(Formatters.formatDurationSeconds(displaySec), style = MaterialTheme.typography.labelMedium.copy(color = primaryColor, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"))
-                    previewChapter?.let { Text(it, style = MaterialTheme.typography.labelSmall.copy(color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                    if (sensitivityLabel != "Normal") Text(sensitivityLabel, style = MaterialTheme.typography.labelSmall.copy(color = Color(0xFFF59E0B)))
+                    if (previewBmp != null && !previewBmp.isRecycled) {
+                        androidx.compose.foundation.Image(
+                            bitmap = previewBmp.asImageBitmap(),
+                            contentDescription = "Scrub Preview",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(78.dp)
+                                .clip(RoundedCornerShape(8.dp)),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            Formatters.formatDurationSeconds(displaySec),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                color = primaryColor,
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                        )
+                        if (sensitivityLabel != "Normal") {
+                            Text(
+                                sensitivityLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(color = Color(0xFFF59E0B)),
+                            )
+                        }
+                    }
+                    previewChapter?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.labelSmall.copy(color = Color.White),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
                 }
             }
         }
@@ -755,6 +812,7 @@ private fun ThickCapsuleSeekBar(
                                 lastSnappedChapterIdx = -1
                                 val frac = (offset.x / trackWidthPx).coerceIn(0f, 1f)
                                 dragPreviewSec = (frac * safeDuration).toFloat()
+                                onRequestScrubPreview(dragPreviewSec.toDouble())
                                 onSeekFast(dragPreviewSec.toDouble())
                             },
                             onDrag = { change, dragAmount ->
@@ -775,6 +833,7 @@ private fun ThickCapsuleSeekBar(
                                     if (nearbyCh == null) lastSnappedChapterIdx = -1
                                     dragPreviewSec = rawSec
                                 }
+                                onRequestScrubPreview(dragPreviewSec.toDouble())
                                 onSeekFast(dragPreviewSec.toDouble())
                             },
                             onDragEnd = {
