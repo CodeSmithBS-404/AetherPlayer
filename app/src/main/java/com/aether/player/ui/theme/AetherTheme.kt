@@ -20,15 +20,7 @@ import com.aether.player.R
 import com.aether.player.core.model.AppThemeMode
 import com.aether.player.core.model.OledAccent
 
-// Default palette aliases kept for backward compatibility (player overlays always stay OLED dark)
-val OledBlack = Color(0xFF000000)
-val OledSurface = Color(0xFF0D1017)
-val OledSurfaceContainer = Color(0xFF151A26)
-val OledSurfaceHigh = Color(0xFF1E2536)
-val OledBorder = Color(0x0FFFFFFF)
-val AetherCyan = Color(0xFF22D3EE)
-val TextPrimary = Color(0xFFF3F6FA)
-val TextSecondary = Color(0xFF94A3B8)
+// Palette tokens live in Color.kt (Quantum Obsidian & Aurora v2.9.0)
 
 // Offline bundled Google Sans Code Font Family (zero network dependency)
 val GoogleSansCodeFontFamily = FontFamily(
@@ -178,7 +170,8 @@ fun AetherTheme(
                 onPrimary = Color(0xFF040A10),
                 primaryContainer = primary.copy(alpha = 0.18f),
                 onPrimaryContainer = Color.White,
-                secondary = primary.copy(alpha = 0.78f),
+                secondary = NebulaViolet,
+                tertiary = LuminousEmerald,
                 background = bg,
                 onBackground = TextPrimary,
                 surface = bg,
@@ -189,8 +182,8 @@ fun AetherTheme(
                 surfaceContainerLow = surf,
                 surfaceContainer = surfContainer,
                 surfaceContainerHigh = surfHigh,
-                surfaceContainerHighest = Color(0xFF252E42),
-                outline = Color(0x26FFFFFF),
+                surfaceContainerHighest = QuantumCardBg,
+                outline = QuantumCardBorder,
                 outlineVariant = border,
             )
         }

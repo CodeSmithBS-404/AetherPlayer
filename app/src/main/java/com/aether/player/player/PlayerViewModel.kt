@@ -10,6 +10,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aether.player.AetherApplication
+import com.aether.player.core.dsa.ChapterSegmentIndex
 import com.aether.player.core.model.AbLoopState
 import com.aether.player.core.model.AppSettings
 import com.aether.player.core.model.AspectMode
@@ -196,6 +197,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var observersStarted = false
     private var loadedKey: String? = null
     private var loadedFolderName: String = ""
+    private var chapterIndex = ChapterSegmentIndex(emptyList())
+    @Volatile private var prefetchTriggeredForKey: String = ""
     private var activeSurface: Surface? = null
     private var speedBeforeHold: Double = 1.0
     private var dismissedSkipChapterIndex: Int = -1
@@ -632,7 +635,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             engine.chapterListFlow().collect { node ->
-                _uiState.update { it.copy(chapters = MpvPlayerEngine.parseChapterList(node)) }
+                val parsed = MpvPlayerEngine.parseChapterList(node)
+                chapterIndex = ChapterSegmentIndex(parsed)
+                _uiState.update { it.copy(chapters = parsed) }
             }
         }
 
@@ -945,13 +950,35 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         _positionSec.value = pos
                         val chapters = _uiState.value.chapters
                         val chIdx = if (chapters.size > 1 && !engine.isInChapterSkipGrace(1200L)) {
-                            chapters.indexOfLast { it.startSeconds <= pos }
+                            chapterIndex.findChapterPosition(pos)
                         } else {
                             _uiState.value.currentChapterIndex
                         }
                         _uiState.update {
                             if (it.currentPositionSec == pos && it.currentChapterIndex == chIdx) it
                             else it.copy(currentPositionSec = pos, currentChapterIndex = if (chIdx >= 0) chIdx else it.currentChapterIndex)
+                        }
+                    }
+                    // VNE v3 Smart Predictive Prefetch once viewing reaches > 85%
+                    val curKey = _uiState.value.mediaKey
+                    val dur = _uiState.value.durationSec
+                    if (curKey.isNotBlank() && prefetchTriggeredForKey != curKey &&
+                        VulkanNeuralEngine.shouldPrefetchNext(pos, dur)
+                    ) {
+                        prefetchTriggeredForKey = curKey
+                        val s = _uiState.value
+                        val adaptiveCache = VulkanNeuralEngine.recommendedCacheMb(s.settings.networkCacheMb, isThermalHot = false)
+                        VulkanNeuralEngine.updateTelemetry(
+                            computeApi = VulkanNeuralEngine.telemetry.value.computeApi,
+                            activePreset = s.effectiveUpscalePreset,
+                            sourceWidth = s.videoWidth,
+                            sourceHeight = s.videoHeight,
+                            debandEnabled = s.debandEnabled,
+                            prefetchActive = true,
+                            cacheHeadroomMb = adaptiveCache,
+                        )
+                        viewModelScope.launch(Dispatchers.IO) {
+                            AudioQueueManager.getNextVideoAfter(curKey)
                         }
                     }
                     if (!_uiState.value.isAudioOnly) checkIntroSkipPrompt(pos)

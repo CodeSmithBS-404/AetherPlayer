@@ -6,6 +6,10 @@
 -keep interface dev.jdtech.mpv.MpvStream { *; }
 -keep interface dev.jdtech.mpv.MpvStreamProvider { *; }
 
+# --- AetherNative C++20 NDK Bridge & Compose Models ---
+-keep class com.aether.player.core.nativebridge.AetherNativeBridge { *; }
+-keep class com.aether.player.core.model.** { *; }
+
 # --- Room DB entities & DAOs ---
 -keep class * extends androidx.room.RoomDatabase { *; }
 -keep @androidx.room.Entity class * { *; }

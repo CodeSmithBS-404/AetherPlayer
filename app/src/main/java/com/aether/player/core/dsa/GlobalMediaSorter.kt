@@ -103,6 +103,37 @@ object GlobalMediaSorter {
         return List(keyed.size) { keyed[it].item }
     }
 
+    /**
+     * Explicit binary-heap (`PriorityQueue`) O(N log N) sort for fast Date/Size/Duration/Name ordering.
+     */
+    fun heapSortMedia(items: List<VideoItem>, config: GlobalSortConfig): List<VideoItem> {
+        if (items.size <= 1) return items
+        val comparator = Comparator<VideoItem> { a, b ->
+            val primary = when (config.field) {
+                GlobalSortField.NAME -> NaturalSortComparator.compare(
+                    a.displayName.ifBlank { a.title },
+                    b.displayName.ifBlank { b.title },
+                )
+                GlobalSortField.DATE_MODIFIED -> a.dateModifiedSec.compareTo(b.dateModifiedSec)
+                GlobalSortField.FILE_SIZE -> a.sizeBytes.compareTo(b.sizeBytes)
+                GlobalSortField.DURATION -> a.durationMs.compareTo(b.durationMs)
+                GlobalSortField.RESOLUTION_TYPE -> resolutionTypeRank(a).compareTo(resolutionTypeRank(b))
+            }
+            val signed = if (config.direction == SortDirection.ASC) primary else -primary
+            if (signed != 0) signed else NaturalSortComparator.compare(
+                a.displayName.ifBlank { a.title },
+                b.displayName.ifBlank { b.title },
+            )
+        }
+        val heap = java.util.PriorityQueue(items.size, comparator)
+        heap.addAll(items)
+        val out = ArrayList<VideoItem>(items.size)
+        while (heap.isNotEmpty()) {
+            out.add(heap.poll()!!)
+        }
+        return out
+    }
+
     private fun resolutionTypeRank(item: VideoItem): Long {
         if (item.isAudioOnly) {
             return when (item.extension) {

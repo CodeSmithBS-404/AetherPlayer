@@ -56,6 +56,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import com.aether.player.player.VulkanNeuralEngine
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -166,6 +168,40 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item { Spacer(Modifier.height(4.dp)) }
+
+            // Aether Vulkan Neural Engine (VNE v3) Live Telemetry Dashboard
+            item {
+                val telemetry by VulkanNeuralEngine.telemetry.collectAsState()
+                SettingsSection("Vulkan Neural Engine (VNE v3)") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Compute API: ${telemetry.computeApi}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            "Native Bridge: ${telemetry.nativeBridge}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f),
+                        )
+                        Text(
+                            "Upscale: ${telemetry.upscaleLabel} (${telemetry.upscaleMultiplier})  •  Render: ${if (telemetry.frameRenderTimeMs > 0f) String.format(java.util.Locale.US, "%.2f ms", telemetry.frameRenderTimeMs) else "—"}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f),
+                        )
+                        Text(
+                            "Deband: ${telemetry.debandStrength}  •  HDR: ${telemetry.hdrToneMapping}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            "Smart Prefetch (>85%): ${if (telemetry.prefetchActive) "ACTIVE" else "Standby"}  •  Cache: ${telemetry.cacheHeadroomMb} MiB",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (telemetry.prefetchActive) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
 
             // App Updates & Auto-Updater
             item {

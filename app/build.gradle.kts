@@ -8,6 +8,7 @@ plugins {
 
 android {
     namespace = "com.aether.player"
+    ndkVersion = "30.0.16248370"
     compileSdk {
         version = release(37) {
             minorApiLevel = 2
@@ -19,11 +20,24 @@ android {
         applicationId = "com.codesmith.aetherplayer"
         minSdk = 26
         targetSdk = 37
-        versionCode = 116
-        versionName = "2.8.8"
+        versionCode = 117
+        versionName = "2.9.0"
+
+        externalNativeBuild {
+            cmake {
+                cppFlags += listOf("-std=c++20", "-O3")
+            }
+        }
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "4.4.5"
         }
     }
 
@@ -160,6 +174,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     implementation(libs.libmpv)
+    implementation(libs.androidx.profileinstaller)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

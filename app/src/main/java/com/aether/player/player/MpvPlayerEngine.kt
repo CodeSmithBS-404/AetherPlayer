@@ -28,6 +28,7 @@ import com.aether.player.core.model.UpscaleStrength
 import com.aether.player.core.model.VideoEqState
 import com.aether.player.core.model.VideoInfoSnapshot
 import com.aether.player.core.model.VideoQualityMode
+import com.aether.player.core.nativebridge.AetherNativeBridge
 import com.aether.player.core.shader.ShaderAssets
 import com.aether.player.core.util.FontAssets
 import com.aether.player.core.util.SeriesParser
@@ -109,6 +110,10 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     @Volatile private var isSeekingFlag: Boolean = false
     @Volatile private var lastChapterSkipAtMs: Long = 0L
     @Volatile private var entryVolumeMuteActive: Boolean = false
+    @Volatile private var usingVulkanBackend: Boolean = false
+    @Volatile private var activeVoName: String = "gpu"
+    @Volatile private var activeGpuApiName: String = "opengl"
+    @Volatile private var activeToneMapping: String = "hable"
     private var volumeRampRunnable: Runnable? = null
 
     private var currentQualityMode: VideoQualityMode = VideoQualityMode.BATTERY_SAVER
@@ -276,12 +281,19 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
 
         instance.setLogcatLevel(MPVLib.MpvLogLevel.MPV_LOG_LEVEL_WARN)
 
-        // Persistent GPU shader cache in filesDir (never wiped on low storage)
-        val shaderCacheDir = File(appContext.filesDir, "mpv_shader_cache").apply { mkdirs() }
+        // Persistent GPU shader cache in app.cacheDir/mpv_shaders so GLSL/Vulkan shaders load instantaneously
+        val shaderCacheDir = File(appContext.cacheDir, "mpv_shaders").apply { mkdirs() }
         instance.setOptionString("gpu-shader-cache", "yes")
         instance.setOptionString("gpu-shader-cache-dir", shaderCacheDir.absolutePath)
 
-        // Guaranteed OpenGL ES 3.0 shader execution + fast startup
+        // Probe Vulkan hardware support; prefer gpu-next/vulkan with guaranteed OpenGL ES 3.0 fallback
+        val hasVulkan = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+            appContext.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL)
+        usingVulkanBackend = hasVulkan
+        activeVoName = if (hasVulkan) "gpu-next" else "gpu"
+        activeGpuApiName = if (hasVulkan) "vulkan" else "opengl"
+        activeToneMapping = if (hasVulkan) "bt.2446a" else "hable"
+
         activeRenderProfile = settings.renderProfile
         currentUpscalePreset = settings.upscalePreset
         currentUpscaleStrength = settings.upscaleStrength
@@ -291,15 +303,19 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
             VideoQualityMode.BATTERY_SAVER
         }
 
-        instance.setOptionString("vo", "gpu")
-        instance.setOptionString("gpu-api", "opengl")
-        instance.setOptionString("gpu-context", "android")
-        instance.setOptionString("opengl-es", "yes")
-        instance.setOptionString("opengl-pbo", "yes")
+        instance.setOptionString("vo", activeVoName)
+        instance.setOptionString("gpu-api", activeGpuApiName)
+        if (hasVulkan) {
+            instance.setOptionString("gpu-context", "androidvk")
+        } else {
+            instance.setOptionString("gpu-context", "android")
+            instance.setOptionString("opengl-es", "yes")
+            instance.setOptionString("opengl-pbo", "yes")
+        }
         instance.setOptionString("framedrop", "vo")
         instance.setOptionString("vd-lavc-threads", "4")
         instance.setOptionString("vd-lavc-fast", "yes")
-        // Use mediacodec-copy as primary so h264_mediacodec never fails on a null native_window
+        // Keep mediacodec-copy until ANativeWindow is verified valid; promoted to mediacodec,mediacodec-copy on attach
         instance.setOptionString("hwdec", "mediacodec-copy")
         instance.setOptionString("hwdec-codecs", "all")
         instance.setOptionString("force-window", "yes")
@@ -310,20 +326,21 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         instance.setOptionString("demuxer-lavf-analyzeduration", "0.5")
         instance.setOptionString("demuxer-lavf-probesize", "2097152")
 
-        // Crisp high-bit-depth scaling & HDR tone-mapping defaults (OpenGL ES 3.0 vo=gpu safe)
+        // Crisp high-bit-depth scaling & HDR tone-mapping (bt.2446a on Vulkan gpu-next, hable on GLES vo=gpu)
         instance.setOptionString("scale", "ewa_lanczossharp")
         instance.setOptionString("dscale", "mitchell")
         instance.setOptionString("cscale", "spline36")
         instance.setOptionString("correct-downscaling", "yes")
         instance.setOptionString("sigmoid-upscaling", "yes")
         instance.setOptionString("dither-depth", "auto")
-        instance.setOptionString("tone-mapping", "hable")
+        instance.setOptionString("tone-mapping", activeToneMapping)
         instance.setOptionString("deband", "yes")
         instance.setOptionString("deband-iterations", "2")
         instance.setOptionString("deband-threshold", "48")
 
-        // Fast chapter/seek response & minimized audio underruns during rapid seeks
+        // Fast chapter/seek response & zero underrun clicks/pops during rapid seeks
         instance.setOptionString("hr-seek", "no")
+        instance.setOptionString("audio-stream-silence", "yes")
 
         // GUARANTEED CLEAN ANDROID AUDIO BASELINE (zero soxr, zero bs2b, zero forced rate, empty af!)
         instance.setOptionString("ao", settings.audioOutputMode.mpvValue)
@@ -380,8 +397,8 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
 
         // Seed guarded property cache so unchanged defaults never trigger redundant video-reconfig bursts
         lastAppliedProps.clear()
-        lastAppliedProps["vo"] = "gpu"
-        lastAppliedProps["gpu-api"] = "opengl"
+        lastAppliedProps["vo"] = activeVoName
+        lastAppliedProps["gpu-api"] = activeGpuApiName
         lastAppliedProps["hwdec"] = "mediacodec-copy"
         lastAppliedProps["scale"] = "ewa_lanczossharp"
         lastAppliedProps["dscale"] = "mitchell"
@@ -389,7 +406,16 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         lastAppliedProps["correct-downscaling"] = "yes"
         lastAppliedProps["sigmoid-upscaling"] = "yes"
         lastAppliedProps["dither-depth"] = "auto"
-        lastAppliedProps["tone-mapping"] = "hable"
+        lastAppliedProps["tone-mapping"] = activeToneMapping
+        Log.i("AetherPlaybackEngine", "Initialized GPU backend vo=$activeVoName gpu-api=$activeGpuApiName tone-mapping=$activeToneMapping native=${AetherNativeBridge.banner()}")
+        VulkanNeuralEngine.updateTelemetry(
+            computeApi = if (usingVulkanBackend) "Vulkan (gpu-next)" else "OpenGL ES 3.0 (gpu)",
+            activePreset = currentUpscalePreset,
+            sourceWidth = cachedVideoWidth,
+            sourceHeight = cachedVideoHeight,
+            hdrToneMapping = activeToneMapping,
+            cacheHeadroomMb = cacheMb,
+        )
         lastAppliedProps["deband"] = "yes"
         lastAppliedProps["deband-iterations"] = "2"
         lastAppliedProps["deband-threshold"] = "48"
@@ -736,7 +762,13 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     }
 
     private fun attachSurfaceInternal(instance: MPVLib, surface: Surface, width: Int, height: Int) {
-        if (!surface.isValid || isDestroyedFlag.get()) return
+        val validation = AetherNativeBridge.validateSurface(surface)
+        if (!validation.isValid || isDestroyedFlag.get()) {
+            Log.w("AetherPlaybackEngine", "Skipping attachSurface: ANativeWindow invalid (${validation.width}x${validation.height})")
+            return
+        }
+        val effW = if (width > 0) width else validation.width
+        val effH = if (height > 0) height else validation.height
         runCatching {
             cancelPendingResizeLocked()
             val wasDetached = !surfaceAttached
@@ -744,15 +776,18 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
                 instance.attachSurface(surface)
                 surfaceAttached = true
             }
-            // Set initial surface size BEFORE restoring vo=gpu to prevent an extra video-reconfig burst
-            if (width > 0 && height > 0 && (width != lastSurfaceWidth || height != lastSurfaceHeight)) {
-                lastSurfaceWidth = width
-                lastSurfaceHeight = height
-                setStringIfChanged(instance, "android-surface-size", "${width}x${height}")
+            // Set initial surface size BEFORE restoring vo to prevent an extra video-reconfig burst
+            if (effW > 0 && effH > 0 && (effW != lastSurfaceWidth || effH != lastSurfaceHeight)) {
+                lastSurfaceWidth = effW
+                lastSurfaceHeight = effH
+                setStringIfChanged(instance, "android-surface-size", "${effW}x${effH}")
             }
             if (wasDetached) {
-                setStringIfChanged(instance, "vo", "gpu")
-                setStringIfChanged(instance, "gpu-api", "opengl")
+                setStringIfChanged(instance, "vo", activeVoName)
+                setStringIfChanged(instance, "gpu-api", activeGpuApiName)
+                setStringIfChanged(instance, "tone-mapping", activeToneMapping)
+                // Promote to zero-copy mediacodec priority ONLY after ANativeWindow is verified valid
+                setStringIfChanged(instance, "hwdec", "mediacodec,mediacodec-copy")
             }
 
             if (zeroVideoModeActive) {

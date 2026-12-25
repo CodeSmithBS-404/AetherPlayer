@@ -18,6 +18,7 @@ biometric = "1.1.0"
 smbj = "0.15.0"
 junit = "4.13.2"
 libmpv = "1.5.1"
+profileinstaller = "1.4.1"
 
 [libraries]
 # AndroidX Core & Lifecycle
@@ -68,6 +69,9 @@ kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 
 # Universal Native Playback Engine (libmpv + FFmpeg 9.1 + libass + libplacebo + dav1d)
 libmpv = { group = "io.github.midasvo", name = "libmpv", version.ref = "libmpv" }
+
+# Baseline Profile Installer for 120Hz cold-start AOT warmup
+androidx-profileinstaller = { group = "androidx.profileinstaller", name = "profileinstaller", version.ref = "profileinstaller" }
 
 # Unit Testing
 junit = { group = "junit", name = "junit", version.ref = "junit" }

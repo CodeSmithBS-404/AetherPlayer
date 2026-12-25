@@ -20,10 +20,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aether.player.ui.theme.AuroraCyan
+import com.aether.player.ui.theme.LuminousEmerald
+import com.aether.player.ui.theme.NebulaViolet
 
 /**
- * Symmetrical Cinema Play Triangle nested inside a broken orbital soundwave ring,
- * matching the flagship adaptive launcher icon.
+ * Quantum Obsidian glowing 3D Play Prism inside an orbital neural ring,
+ * matching the adaptive launcher icon branding (v2.9.0).
  */
 @Composable
 fun AetherLogoMark(
@@ -34,36 +37,30 @@ fun AetherLogoMark(
         val w = this.size.width
         val h = this.size.height
         val pad = w * 0.08f
-        val ringBrush = Brush.linearGradient(
-            listOf(Color(0xFF06B6D4), Color(0xFF38BDF8), Color(0xFF7C3AED)),
-        )
-        val stroke = Stroke(width = w * 0.105f, cap = StrokeCap.Round)
-
-        drawArc(
+        val ringBrush = Brush.linearGradient(listOf(AuroraCyan, NebulaViolet))
+        drawOval(
             brush = ringBrush,
-            startAngle = -140f,
-            sweepAngle = 210f,
-            useCenter = false,
             topLeft = Offset(pad, pad),
             size = Size(w - pad * 2f, h - pad * 2f),
-            style = stroke,
+            style = Stroke(width = w * 0.075f, cap = StrokeCap.Round),
         )
-        drawArc(
-            brush = ringBrush,
-            startAngle = 92f,
-            sweepAngle = 96f,
-            useCenter = false,
-            topLeft = Offset(pad, pad),
-            size = Size(w - pad * 2f, h - pad * 2f),
-            style = stroke,
-        )
-        val play = Path().apply {
-            moveTo(w * 0.40f, h * 0.30f)
-            lineTo(w * 0.72f, h * 0.50f)
-            lineTo(w * 0.40f, h * 0.70f)
+        val prism = Path().apply {
+            moveTo(w * 0.36f, h * 0.25f)
+            lineTo(w * 0.74f, h * 0.50f)
+            lineTo(w * 0.36f, h * 0.75f)
             close()
         }
-        drawPath(play, Brush.linearGradient(listOf(Color(0xFFE0F2FE), Color(0xFF38BDF8), Color(0xFF7C3AED))))
+        drawPath(prism, Brush.linearGradient(listOf(AuroraCyan, Color(0xFF3B82F6), NebulaViolet)))
+        drawLine(
+            color = Color.White.copy(alpha = 0.85f),
+            start = Offset(w * 0.26f, h * 0.50f),
+            end = Offset(w * 0.54f, h * 0.50f),
+            strokeWidth = w * 0.06f,
+            cap = StrokeCap.Round,
+        )
+        drawCircle(AuroraCyan, radius = w * 0.055f, center = Offset(w * 0.22f, h * 0.22f))
+        drawCircle(NebulaViolet, radius = w * 0.050f, center = Offset(w * 0.78f, h * 0.22f))
+        drawCircle(LuminousEmerald, radius = w * 0.045f, center = Offset(w * 0.14f, h * 0.50f))
     }
 }
 
