@@ -82,6 +82,8 @@ data class VideoPlaybackStateEntity(
     val aspectMode: String = "FIT",
     @ColumnInfo(name = "speed")
     val speed: Double = 1.0,
+    @ColumnInfo(name = "external_sub_path", defaultValue = "")
+    val externalSubPath: String = "",
 )
 
 /**

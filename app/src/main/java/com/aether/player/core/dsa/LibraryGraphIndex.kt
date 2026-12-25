@@ -66,6 +66,8 @@ object LibraryGraphIndex {
                     totalSizeBytes = totalSize,
                     newestDateSec = newest?.dateModifiedSec ?: 0L,
                     previewUri = newest?.contentUri,
+                    previewDateModifiedSec = newest?.dateModifiedSec ?: 0L,
+                    previewDurationMs = newest?.durationMs ?: 0L,
                     subtitleLabel = "${if (count == 1) "1 item" else "$count items"} · ${Formatters.formatFileSize(totalSize)}",
                 ),
             )
@@ -91,6 +93,8 @@ object LibraryGraphIndex {
                     seasons = seasonsMap,
                     totalEpisodes = eCount,
                     previewUri = newest?.video?.contentUri,
+                    previewDateModifiedSec = newest?.video?.dateModifiedSec ?: 0L,
+                    previewDurationMs = newest?.video?.durationMs ?: 0L,
                     newestDateSec = newest?.video?.dateModifiedSec ?: 0L,
                     subtitleLabel = "${if (sCount == 1) "1 season" else "$sCount seasons"} · $eCount episodes",
                 ),

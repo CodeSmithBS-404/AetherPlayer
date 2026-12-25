@@ -6,9 +6,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Service-owned singleton playback engine holder (`AetherPlaybackEngine` pattern):
- * decouples `MPVLib` lifecycle from `PlayerActivity` so closing/minimizing the video
- * window NEVER stops or destroys background audio playback.
+ * Service-owned singleton playback engine holder (`AetherPlaybackEngine`):
+ * decouples `MPVLib` lifecycle from `PlayerActivity` so locking the screen,
+ * switching apps, or entering background play NEVER destroys or reloads `libmpv`.
  */
 object PlayerSessionHolder {
 
@@ -16,6 +16,12 @@ object PlayerSessionHolder {
     private var engineInstance: MpvPlayerEngine? = null
 
     val backgroundController = BackgroundPlayController()
+
+    @Volatile
+    var wasPlayingBeforeScreenOff: Boolean = false
+
+    @Volatile
+    var lastKnownPositionSec: Double = 0.0
 
     private val _activeTitle = MutableStateFlow("AetherPlayer")
     val activeTitle: StateFlow<String> = _activeTitle.asStateFlow()
@@ -73,6 +79,8 @@ object PlayerSessionHolder {
         synchronized(this) {
             engineInstance?.close()
             engineInstance = null
+            wasPlayingBeforeScreenOff = false
+            lastKnownPositionSec = 0.0
             _isPlaying.value = false
             _isBackgroundMode.value = false
             _isAudioOnly.value = false

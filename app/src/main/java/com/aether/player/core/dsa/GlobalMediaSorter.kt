@@ -5,11 +5,11 @@ import com.aether.player.core.model.GlobalSortConfig
 import com.aether.player.core.model.GlobalSortField
 import com.aether.player.core.model.SortDirection
 import com.aether.player.core.model.VideoItem
+import com.aether.player.core.util.NaturalSortComparator
 
 /**
- * Memoized multi-key sorter running Kotlin's stable TimSort over precomputed sort keys
- * so re-ordering thousands of videos, music tracks, folders, or search results is
- * instantaneous with zero per-comparison string allocations.
+ * Memoized multi-key sorter running Kotlin's stable TimSort with [NaturalSortComparator]
+ * so `S01E01`..`S01E09`..`S01E10` and `Episode 2` vs `Episode 10` always sort in true numeric order.
  */
 object GlobalMediaSorter {
 
@@ -32,26 +32,32 @@ object GlobalMediaSorter {
                 GlobalSortField.DURATION -> item.durationMs
                 GlobalSortField.RESOLUTION_TYPE -> resolutionTypeRank(item)
             }
-            val strKey = if (useStringKey) item.titleLower else ""
+            val strKey = if (useStringKey) item.displayName.ifBlank { item.title } else ""
             keyed.add(IndexedKey(item, longKey, strKey))
         }
 
         val comparator = if (useStringKey) {
             if (config.direction == SortDirection.ASC) {
-                Comparator<IndexedKey<VideoItem>> { a, b -> a.strKey.compareTo(b.strKey) }
+                Comparator<IndexedKey<VideoItem>> { a, b -> NaturalSortComparator.compare(a.strKey, b.strKey) }
             } else {
-                Comparator<IndexedKey<VideoItem>> { a, b -> b.strKey.compareTo(a.strKey) }
+                Comparator<IndexedKey<VideoItem>> { a, b -> NaturalSortComparator.compare(b.strKey, a.strKey) }
             }
         } else {
             if (config.direction == SortDirection.ASC) {
                 Comparator<IndexedKey<VideoItem>> { a, b ->
                     val primary = a.longKey.compareTo(b.longKey)
-                    if (primary != 0) primary else a.item.titleLower.compareTo(b.item.titleLower)
+                    if (primary != 0) primary else NaturalSortComparator.compare(
+                        a.item.displayName.ifBlank { a.item.title },
+                        b.item.displayName.ifBlank { b.item.title },
+                    )
                 }
             } else {
                 Comparator<IndexedKey<VideoItem>> { a, b ->
                     val primary = b.longKey.compareTo(a.longKey)
-                    if (primary != 0) primary else a.item.titleLower.compareTo(b.item.titleLower)
+                    if (primary != 0) primary else NaturalSortComparator.compare(
+                        a.item.displayName.ifBlank { a.item.title },
+                        b.item.displayName.ifBlank { b.item.title },
+                    )
                 }
             }
         }
@@ -70,31 +76,33 @@ object GlobalMediaSorter {
                 GlobalSortField.FILE_SIZE -> folder.totalSizeBytes
                 GlobalSortField.DURATION, GlobalSortField.RESOLUTION_TYPE -> folder.videoCount.toLong()
             }
-            val strKey = if (useStringKey) folder.folderName.lowercase() else ""
+            val strKey = if (useStringKey) folder.folderName else ""
             IndexedKey(folder, longKey, strKey)
         }.toMutableList()
 
         val comparator = if (useStringKey) {
             if (config.direction == SortDirection.ASC) {
-                Comparator<IndexedKey<FolderGroup>> { a, b -> a.strKey.compareTo(b.strKey) }
+                Comparator<IndexedKey<FolderGroup>> { a, b -> NaturalSortComparator.compare(a.strKey, b.strKey) }
             } else {
-                Comparator<IndexedKey<FolderGroup>> { a, b -> b.strKey.compareTo(a.strKey) }
+                Comparator<IndexedKey<FolderGroup>> { a, b -> NaturalSortComparator.compare(b.strKey, a.strKey) }
             }
         } else {
             if (config.direction == SortDirection.ASC) {
-                Comparator<IndexedKey<FolderGroup>> { a, b -> a.longKey.compareTo(b.longKey) }
+                Comparator<IndexedKey<FolderGroup>> { a, b ->
+                    val primary = a.longKey.compareTo(b.longKey)
+                    if (primary != 0) primary else NaturalSortComparator.compare(a.item.folderName, b.item.folderName)
+                }
             } else {
-                Comparator<IndexedKey<FolderGroup>> { a, b -> b.longKey.compareTo(a.longKey) }
+                Comparator<IndexedKey<FolderGroup>> { a, b ->
+                    val primary = b.longKey.compareTo(a.longKey)
+                    if (primary != 0) primary else NaturalSortComparator.compare(a.item.folderName, b.item.folderName)
+                }
             }
         }
         keyed.sortWith(comparator)
         return List(keyed.size) { keyed[it].item }
     }
 
-    /**
-     * Ranks videos by pixel area (plus container tie-breaker) and places audio-only
-     * tracks in a predictable tier below video resolutions.
-     */
     private fun resolutionTypeRank(item: VideoItem): Long {
         if (item.isAudioOnly) {
             return when (item.extension) {

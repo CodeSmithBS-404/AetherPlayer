@@ -62,6 +62,7 @@ class UserPreferences(private val context: Context) {
             oledAccent = enumOrDefault(prefs[KEY_OLED_ACCENT], OledAccent.CYAN),
             autoSkipIntroHint = prefs[KEY_SKIP_INTRO] ?: true,
             autoPlayNext = prefs[KEY_AUTO_PLAY_NEXT] ?: true,
+            autoResumeAfterUnlock = prefs[KEY_AUTO_RESUME_UNLOCK] ?: true,
             networkCacheMb = prefs[KEY_NET_CACHE_MB] ?: 64,
             customShaderPath = prefs[KEY_SHADER_PATH],
             customShaderName = prefs[KEY_SHADER_NAME],
@@ -70,6 +71,11 @@ class UserPreferences(private val context: Context) {
             subBorderSize = prefs[KEY_SUB_BORDER_SIZE] ?: 2.5f,
             subPos = prefs[KEY_SUB_POS] ?: 95,
             subCharset = prefs[KEY_SUB_CHARSET] ?: "auto",
+            subFontColorHex = prefs[KEY_SUB_COLOR] ?: "#FFFFFFFF",
+            subBackgroundEnabled = prefs[KEY_SUB_BG_ENABLED] ?: false,
+            preferredSubLanguage = prefs[KEY_SUB_LANG] ?: "en",
+            openSubtitlesApiKey = prefs[KEY_OPENSUB_API_KEY].orEmpty(),
+            subDlApiKey = prefs[KEY_SUBDL_API_KEY].orEmpty(),
             adaptiveWeights = parseAdaptiveWeights(prefs[KEY_ADAPTIVE_WEIGHTS]),
             bluetoothProfiles = parseBluetoothProfiles(prefs[KEY_BT_PROFILES]),
             customEqPresets = parseCustomEqPresets(prefs[KEY_CUSTOM_EQ_PRESETS]),
@@ -108,11 +114,17 @@ class UserPreferences(private val context: Context) {
     suspend fun setOledAccent(accent: OledAccent) = edit { it[KEY_OLED_ACCENT] = accent.name }
     suspend fun setAutoSkipIntroHint(enabled: Boolean) = edit { it[KEY_SKIP_INTRO] = enabled }
     suspend fun setAutoPlayNext(enabled: Boolean) = edit { it[KEY_AUTO_PLAY_NEXT] = enabled }
+    suspend fun setAutoResumeAfterUnlock(enabled: Boolean) = edit { it[KEY_AUTO_RESUME_UNLOCK] = enabled }
     suspend fun setNetworkCacheMb(mb: Int) = edit { it[KEY_NET_CACHE_MB] = mb }
     suspend fun setSubFontSize(size: Int) = edit { it[KEY_SUB_FONT_SIZE] = size }
     suspend fun setSubBorderSize(size: Float) = edit { it[KEY_SUB_BORDER_SIZE] = size }
     suspend fun setSubPos(pos: Int) = edit { it[KEY_SUB_POS] = pos }
     suspend fun setSubCharset(charset: String) = edit { it[KEY_SUB_CHARSET] = charset }
+    suspend fun setSubFontColorHex(hex: String) = edit { it[KEY_SUB_COLOR] = hex }
+    suspend fun setSubBackgroundEnabled(enabled: Boolean) = edit { it[KEY_SUB_BG_ENABLED] = enabled }
+    suspend fun setPreferredSubLanguage(lang: String) = edit { it[KEY_SUB_LANG] = lang }
+    suspend fun setOpenSubtitlesApiKey(key: String) = edit { it[KEY_OPENSUB_API_KEY] = key.trim() }
+    suspend fun setSubDlApiKey(key: String) = edit { it[KEY_SUBDL_API_KEY] = key.trim() }
 
     suspend fun saveCustomEqPreset(preset: CustomEqPreset) = edit { prefs ->
         val current = parseCustomEqPresets(prefs[KEY_CUSTOM_EQ_PRESETS]).toMutableList()
@@ -315,6 +327,12 @@ class UserPreferences(private val context: Context) {
         val KEY_SUB_BORDER_SIZE = floatPreferencesKey("sub_border_size")
         val KEY_SUB_POS = intPreferencesKey("sub_pos")
         val KEY_SUB_CHARSET = stringPreferencesKey("sub_charset")
+        val KEY_SUB_COLOR = stringPreferencesKey("sub_color")
+        val KEY_SUB_BG_ENABLED = booleanPreferencesKey("sub_bg_enabled")
+        val KEY_SUB_LANG = stringPreferencesKey("sub_lang")
+        val KEY_OPENSUB_API_KEY = stringPreferencesKey("opensub_api_key")
+        val KEY_SUBDL_API_KEY = stringPreferencesKey("subdl_api_key")
+        val KEY_AUTO_RESUME_UNLOCK = booleanPreferencesKey("auto_resume_unlock")
         val KEY_BT_PROFILES = stringPreferencesKey("bt_profiles")
         val KEY_CUSTOM_EQ_PRESETS = stringPreferencesKey("custom_eq_presets")
         val KEY_NETWORK_SERVERS = stringPreferencesKey("network_servers")

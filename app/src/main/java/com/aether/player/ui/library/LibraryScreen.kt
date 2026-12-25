@@ -708,37 +708,115 @@ private fun MusicContentPane(
 
 @Composable
 private fun TopMediaBar(
-    useWordmark: Boolean, titleText: String, showBack: Boolean, showHome: Boolean,
-    viewMode: LibraryViewMode, showViewToggle: Boolean, sortConfig: GlobalSortConfig, isRefreshing: Boolean,
-    searchExpanded: Boolean, hasUpdateBadge: Boolean, onBack: () -> Unit, onGoHome: () -> Unit,
-    onToggleViewMode: () -> Unit, onOpenGlobalSort: () -> Unit, onRefresh: () -> Unit,
-    onToggleSearch: () -> Unit, onOpenSettings: () -> Unit,
+    useWordmark: Boolean,
+    titleText: String,
+    showBack: Boolean,
+    showHome: Boolean,
+    viewMode: LibraryViewMode,
+    showViewToggle: Boolean,
+    sortConfig: GlobalSortConfig,
+    isRefreshing: Boolean,
+    searchExpanded: Boolean,
+    hasUpdateBadge: Boolean,
+    onBack: () -> Unit,
+    onGoHome: () -> Unit,
+    onToggleViewMode: () -> Unit,
+    onOpenGlobalSort: () -> Unit,
+    onRefresh: () -> Unit,
+    onToggleSearch: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
-    Row(modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 10.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (showBack) IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onBackground) }
-        Box(modifier = Modifier.weight(1f).padding(start = 4.dp), contentAlignment = Alignment.CenterStart) {
-            if (useWordmark) AetherWordmark()
-            else Text(titleText, style = MaterialTheme.typography.headlineSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-        }
-        if (showHome) IconButton(onClick = onGoHome, modifier = Modifier.size(34.dp)) { Icon(Icons.Rounded.Home, "Home", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp)) }
-        if (showViewToggle) {
-            IconButton(onClick = onToggleViewMode, modifier = Modifier.size(34.dp)) {
-                Icon(if (viewMode == LibraryViewMode.LIST) Icons.Rounded.GridView else Icons.AutoMirrored.Rounded.ViewList, "Switch view", tint = Color.White, modifier = Modifier.size(19.dp))
+    Column(modifier = Modifier.fillMaxWidth()) {
+        // Tier 1: Spacious Title Row (ZERO crushed "Sea..." titles!)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 6.dp, top = 10.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (showBack) {
+                IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onBackground)
+                }
+            }
+            Box(
+                modifier = Modifier.weight(1f).padding(start = 4.dp, end = 6.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (useWordmark) {
+                    AetherWordmark()
+                } else {
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (showHome) {
+                IconButton(onClick = onGoHome, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.Home, "Home", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                }
+            }
+            IconButton(onClick = onToggleSearch, modifier = Modifier.size(36.dp)) {
+                Icon(if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search, "Search", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(20.dp))
+            }
+            Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.Settings, "Settings", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(20.dp))
+                }
+                if (hasUpdateBadge) {
+                    Box(modifier = Modifier.align(Alignment.TopEnd).offset(x = (-5).dp, y = 5.dp).size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                }
             }
         }
+
+        // Tier 2: Compact Balanced Toolbar Strip (Sort Pill + View Toggle + Refresh)
         Row(
-            modifier = Modifier.clip(RoundedCornerShape(50)).background(OledSurfaceContainer).border(0.5.dp, OledBorder, RoundedCornerShape(50)).clickable(onClick = onOpenGlobalSort).padding(horizontal = 8.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.AutoMirrored.Rounded.Sort, "Global Sort", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-            Text(sortConfig.chipLabel, style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary, fontSize = 10.5.sp), maxLines = 1, softWrap = false)
-        }
-        if (isRefreshing) CircularProgressIndicator(modifier = Modifier.padding(horizontal = 8.dp).size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
-        else IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) { Icon(Icons.Rounded.Refresh, "Refresh", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp)) }
-        IconButton(onClick = onToggleSearch, modifier = Modifier.size(34.dp)) { Icon(if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search, "Search", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(18.dp)) }
-        Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
-            IconButton(onClick = onOpenSettings, modifier = Modifier.size(34.dp)) { Icon(Icons.Rounded.Settings, "Settings", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(18.dp)) }
-            if (hasUpdateBadge) Box(modifier = Modifier.align(Alignment.TopEnd).offset(x = (-5).dp, y = 5.dp).size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(OledSurfaceContainer)
+                    .border(0.5.dp, OledBorder, RoundedCornerShape(50))
+                    .clickable(onClick = onOpenGlobalSort)
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.Sort, "Global Sort", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                Text(
+                    sortConfig.chipLabel,
+                    style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            if (showViewToggle) {
+                IconButton(onClick = onToggleViewMode, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        if (viewMode == LibraryViewMode.LIST) Icons.Rounded.GridView else Icons.AutoMirrored.Rounded.ViewList,
+                        "Switch view",
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
+            if (isRefreshing) {
+                CircularProgressIndicator(modifier = Modifier.padding(horizontal = 8.dp).size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+            } else {
+                IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Refresh, "Refresh", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                }
+            }
         }
     }
 }
@@ -781,10 +859,11 @@ private fun GlobalSortSheet(config: GlobalSortConfig, onSelectField: (GlobalSort
 private fun SeriesListItem(series: SeriesGroup, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
-    val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
-    val thumbFile = remember(series.previewUri, thumbVersion) {
+    val readyPaths by thumbRepo.readyPaths.collectAsStateWithLifecycle()
+    val thumbFile = remember(series.previewUri, series.previewDateModifiedSec, series.previewUri?.let { readyPaths[it] }) {
         val uri = series.previewUri ?: return@remember null
-        thumbRepo.peekVideoThumbnail(uri) ?: thumbRepo.getCachedVideoThumbnail(uri, 0L, 10_000L, 0L)
+        thumbRepo.getCachedVideoThumbnail(uri, series.previewDateModifiedSec, series.previewDurationMs, 0L)
+            ?: thumbRepo.peekVideoThumbnail(uri, series.previewDateModifiedSec)
     }
     val request = remember(thumbFile?.absolutePath) {
         thumbFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
@@ -795,13 +874,13 @@ private fun SeriesListItem(series: SeriesGroup, onClick: () -> Unit, modifier: M
                 AsyncImage(model = request, contentDescription = series.seriesName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
+                        .align(Alignment.BottomEnd)
                         .padding(3.dp)
                         .clip(RoundedCornerShape(5.dp))
-                        .background(Color(0xBB080B12))
-                        .padding(horizontal = 3.dp, vertical = 1.dp),
+                        .background(Color(0xD0080B12))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
                 ) {
-                    Icon(Icons.Rounded.Tv, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(11.dp))
+                    Text("${series.totalEpisodes}", style = MaterialTheme.typography.labelSmall.copy(color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"))
                 }
             } else {
                 Icon(Icons.Rounded.Tv, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
@@ -809,9 +888,14 @@ private fun SeriesListItem(series: SeriesGroup, onClick: () -> Unit, modifier: M
         }
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(series.seriesName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                series.seriesName,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Spacer(Modifier.height(3.dp))
-            Text(series.subtitleLabel, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp))
+            Text(series.subtitleLabel, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium))
         }
     }
 }

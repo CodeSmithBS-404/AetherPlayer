@@ -23,7 +23,17 @@ Secondary link: [Browse All Releases & Build Notes](https://github.com/CodeSmith
 
 ---
 
-## What's New in v2.1 Stabilization Pass
+## What's New in v2.2
+
+- **Zero-Reset Screen-Lock & Instant Auto-Resume:** Singleton `AetherPlaybackEngine` keeps `libmpv` alive across screen locks (`ACTION_PAUSE_DETACH` stops only the notification — never calls `releaseEngine()`), tracks `wasPlayingBeforeScreenOff`, re-attaches `SurfaceView` without ever reloading `activeMediaUri`, and auto-resumes playback instantly (toggle in **Settings → Auto-Resume After Screen Unlock**, default `ON`). Library resume sets `start` directly before `loadfile` for Frame-1 seeking, with periodic 5-second Room DB position saves.
+- **Signature Thick-Bar Frosted Pill Player HUD:** Restored `#B80B101B` frosted capsules with `13dp` rounded progress track, glowing `4dp × 24dp` vertical cyan scrub indicator, clean chapter ticks only when embedded chapters exist, 3 separated top pills, dark circular center buttons, split bottom action pills, and automatic subtitle safe-zone lifting (`sub-margin-y = 150`).
+- **Bottom-Up Vertical Volume & Brightness Capsules:** Right-edge Volume/Boost (`0–100%` cyan, `101–200%` amber) and left-edge Brightness bars fill upward from the bottom with clear label + percentage text (`Volume 85%`, `Boost 142%`) and hardware Volume key support.
+- **Two-Tier Folder Header & Natural Episode Sorting:** Full readable folder names (`18sp` SemiBold, never crushed to `Sea...`) with a dedicated compact Sort/View/Refresh toolbar strip below, balanced `14.5sp`/`11.5sp` card typography, and allocation-free `NaturalSortComparator` (`S01E01`…`S01E09`…`S01E10`, `Episode 2` < `Episode 10`).
+- **3-Tier Resilient Thumbnail Pipeline:** `MediaMetadataRetriever` mid-video `18%` frame (rejecting pure-black fade-ins with `35%` retry) → `ContentResolver.loadThumbnail` (API 29+) → keyframe-0 fallback, saved permanently in `filesDir/thumb_cache/` with instant `readyPaths` Compose updates and subtle folder item-count corner badges.
+- **Full Subtitles Hub + Online Search & 1-Tap Download:** 2-tab sheet (**Tracks & Style** + **Download Online**) supporting OpenSubtitles REST API v1 (with 64-bit moviehash timing match), SubDL API, automatic `.zip`/`.gz` extraction into `filesDir/downloaded_subs/`, Room DB persistence (`external_sub_path`), API key testing in Settings, and Browser fallback.
+- **Complete Adaptive Launcher Icon:** Deep midnight-indigo gradient + symmetrical **Cinema Play Triangle inside a broken orbital soundwave ring** (cyan → sky → violet) strictly within the `66×66 dp` adaptive safe zone with matching monochrome & supersampled `mdpi`–`xxxhdpi` legacy PNGs.
+
+## Previous Highlights (v2.1 Stabilization)
 
 ### 1. Guaranteed Clean Sound (Zero Silent Videos)
 - Removed uncompiled Android `libmpv` filters (`soxr`, `bs2b`) and forced sample-rate overrides that could silently mute audio.

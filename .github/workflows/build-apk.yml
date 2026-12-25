@@ -76,7 +76,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))
-          VERSION_NAME="2.1.${GITHUB_RUN_NUMBER}"
+          VERSION_NAME="2.2.${GITHUB_RUN_NUMBER}"
           TAG="v${VERSION_NAME}"
           COMMIT_MSG="$(git log -1 --pretty=%B)"
           NOTES="vName:${VERSION_NAME} | vCode:${VERSION_CODE}

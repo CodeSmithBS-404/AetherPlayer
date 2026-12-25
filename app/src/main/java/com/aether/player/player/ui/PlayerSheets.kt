@@ -77,7 +77,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.aether.player.core.model.OnlineSubtitleResult
+import com.aether.player.data.subtitles.OnlineSubtitleService
 import com.aether.player.core.model.AudioDspPreset
 import com.aether.player.core.model.AudioEqState
 import com.aether.player.core.model.BookmarkItem
@@ -311,20 +317,38 @@ fun SubtitleSuiteSheet(
     onLoadDiscoveredSub: (String) -> Unit,
     onSubDelayChange: (Long) -> Unit,
     onPickExternalSub: () -> Unit,
+    onUpdateStyle: (Int, Int, Float, String, Boolean) -> Unit,
+    onSetPreferredLang: (String) -> Unit,
+    onSearchOnline: (String, String, String, String) -> Unit,
+    onDownloadOnline: (OnlineSubtitleResult) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
+    var activeTab by remember { mutableIntStateOf(0) }
+    var query by remember(state.onlineSubQuery) { mutableStateOf(state.onlineSubQuery) }
+    var season by remember(state.onlineSubSeason) { mutableStateOf(state.onlineSubSeason) }
+    var episode by remember(state.onlineSubEpisode) { mutableStateOf(state.onlineSubEpisode) }
+    var selectedLang by remember(state.settings.preferredSubLanguage) { mutableStateOf(state.settings.preferredSubLanguage) }
+
+    val colorPresets = listOf(
+        "#FFFFFFFF" to "White",
+        "#FFFFEB3B" to "Yellow",
+        "#FF22D3EE" to "Cyan",
+        "#FF10B981" to "Green",
+    )
+
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = OledSurfaceContainer) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 560.dp)
+                .heightIn(max = 600.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Subtitles (Dual Engine)", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                Text("Subtitles Hub", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 OutlinedButton(onClick = onPickExternalSub) {
                     Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -332,50 +356,190 @@ fun SubtitleSuiteSheet(
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Sync", style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp))
-                Spacer(Modifier.weight(1f))
-                OutlinedButton(onClick = { onSubDelayChange(state.subDelayMs - 50L) }) { Text("-50ms") }
-                Text("${if (state.subDelayMs >= 0) "+" else ""}${state.subDelayMs}ms", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
-                OutlinedButton(onClick = { onSubDelayChange(state.subDelayMs + 50L) }) { Text("+50ms") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = activeTab == 0, onClick = { activeTab = 0 }, label = { Text("Tracks & Style") })
+                FilterChip(selected = activeTab == 1, onClick = { activeTab = 1 }, label = { Text("Download Online") })
             }
 
-            if (state.discoveredSubtitles.isNotEmpty()) {
-                HorizontalDivider(color = OledBorder)
-                Text("Auto-Discovered Local Subtitles", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                state.discoveredSubtitles.forEach { sub ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(OledSurfaceHigh)
-                            .clickable { onLoadDiscoveredSub(sub.filePath) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Rounded.Subtitles, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(sub.displayName, style = MaterialTheme.typography.bodyMedium.copy(color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(sub.sourceLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (activeTab == 0) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Sync", style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp))
+                    Spacer(Modifier.weight(1f))
+                    OutlinedButton(onClick = { onSubDelayChange(state.subDelayMs - 50L) }) { Text("-50ms") }
+                    Text("${if (state.subDelayMs >= 0) "+" else ""}${state.subDelayMs}ms", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                    OutlinedButton(onClick = { onSubDelayChange(state.subDelayMs + 50L) }) { Text("+50ms") }
+                }
+
+                if (state.discoveredSubtitles.isNotEmpty()) {
+                    HorizontalDivider(color = OledBorder)
+                    Text("Auto-Discovered Local Subtitles", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    state.discoveredSubtitles.forEach { sub ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(OledSurfaceHigh)
+                                .clickable { onLoadDiscoveredSub(sub.filePath) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.Subtitles, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(sub.displayName, style = MaterialTheme.typography.bodyMedium.copy(color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(sub.sourceLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }
-            }
 
-            HorizontalDivider(color = OledBorder)
-            Text("Primary Track (Bottom)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-            CompactOptionRow("Off", state.subtitleTracks.none { it.isSelected }) { onSelectPrimary(null) }
-            state.subtitleTracks.forEach { track ->
-                CompactOptionRow(track.displayLabel, track.isSelected) { onSelectPrimary(track.id) }
-            }
-
-            if (state.subtitleTracks.isNotEmpty()) {
                 HorizontalDivider(color = OledBorder)
-                Text("Secondary Track (Top — Dual Subtitles)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                CompactOptionRow("Off", state.secondarySubTrackId == null) { onSelectSecondary(null) }
+                Text("Primary Track (Bottom)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                CompactOptionRow("Off", state.subtitleTracks.none { it.isSelected }) { onSelectPrimary(null) }
                 state.subtitleTracks.forEach { track ->
-                    CompactOptionRow(track.displayLabel, state.secondarySubTrackId == track.id) { onSelectSecondary(track.id) }
+                    CompactOptionRow(track.displayLabel, track.isSelected) { onSelectPrimary(track.id) }
+                }
+
+                if (state.subtitleTracks.isNotEmpty()) {
+                    HorizontalDivider(color = OledBorder)
+                    Text("Secondary Track (Top — Dual Subtitles)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    CompactOptionRow("Off", state.secondarySubTrackId == null) { onSelectSecondary(null) }
+                    state.subtitleTracks.forEach { track ->
+                        CompactOptionRow(track.displayLabel, state.secondarySubTrackId == track.id) { onSelectSecondary(track.id) }
+                    }
+                }
+
+                HorizontalDivider(color = OledBorder)
+                Text("Subtitle Style", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                val s = state.settings
+                Text("Size: ${s.subFontSize}", style = MaterialTheme.typography.labelSmall)
+                Slider(
+                    value = s.subFontSize.toFloat(),
+                    onValueChange = { onUpdateStyle(it.toInt(), s.subPos, s.subBorderSize, s.subFontColorHex, s.subBackgroundEnabled) },
+                    valueRange = 24f..80f,
+                )
+                Text("Vertical Position: ${s.subPos}%", style = MaterialTheme.typography.labelSmall)
+                Slider(
+                    value = s.subPos.toFloat(),
+                    onValueChange = { onUpdateStyle(s.subFontSize, it.toInt(), s.subBorderSize, s.subFontColorHex, s.subBackgroundEnabled) },
+                    valueRange = 50f..100f,
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(colorPresets) { (hex, label) ->
+                        FilterChip(
+                            selected = s.subFontColorHex.equals(hex, ignoreCase = true),
+                            onClick = { onUpdateStyle(s.subFontSize, s.subPos, s.subBorderSize, hex, s.subBackgroundEnabled) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Translucent Background Box", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = s.subBackgroundEnabled,
+                        onCheckedChange = { onUpdateStyle(s.subFontSize, s.subPos, s.subBorderSize, s.subFontColorHex, it) },
+                    )
+                }
+            } else {
+                // --- DOWNLOAD ONLINE TAB ---
+                if (state.onlineSubHash.isNotBlank()) {
+                    Text(
+                        "Exact timing hash ready: ${state.onlineSubHash.take(12)}…",
+                        style = MaterialTheme.typography.labelSmall.copy(color = Color(0xFF10B981)),
+                    )
+                }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("Movie or Series Title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = season,
+                        onValueChange = { season = it.filter(Char::isDigit) },
+                        label = { Text("Season") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = episode,
+                        onValueChange = { episode = it.filter(Char::isDigit) },
+                        label = { Text("Episode") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(OnlineSubtitleService.supportedLanguages) { (code, name) ->
+                        FilterChip(
+                            selected = selectedLang == code,
+                            onClick = { selectedLang = code; onSetPreferredLang(code) },
+                            label = { Text(name) },
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onSearchOnline(query, season, episode, selectedLang) },
+                        enabled = !state.onlineSubSearching && query.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (state.onlineSubSearching) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.Black)
+                        } else {
+                            Text("Search Online")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val q = Uri.encode(query.trim())
+                            val url = "https://www.opensubtitles.com/en/search-all/q-$q"
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        },
+                    ) {
+                        Text("Browser")
+                    }
+                }
+                Text(
+                    "Configure free OpenSubtitles or SubDL API keys in Settings → Subtitles, or tap Browser and import with Load File.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                state.onlineSubError?.let { err ->
+                    Text(err, style = MaterialTheme.typography.bodyMedium.copy(color = Color(0xFFFFB74D), fontSize = 12.sp))
+                }
+                if (state.onlineSubResults.isNotEmpty()) {
+                    HorizontalDivider(color = OledBorder)
+                    state.onlineSubResults.forEach { item ->
+                        val downloading = state.onlineSubDownloadingId == item.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(OledSurfaceHigh)
+                                .clickable(enabled = !downloading) { onDownloadOnline(item) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(item.title, style = MaterialTheme.typography.bodyMedium.copy(color = Color.White), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                val meta = buildString {
+                                    append(item.provider).append(" · ").append(item.language)
+                                    if (item.isHashMatch) append(" · HASH MATCH")
+                                    if (item.downloadCount > 0) append(" · ${item.downloadCount} dl")
+                                }
+                                Text(meta, style = MaterialTheme.typography.labelSmall.copy(color = if (item.isHashMatch) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant))
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            if (downloading) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text("Get", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -164,10 +164,10 @@ fun VideoListItem(
 ) {
     val context = LocalContext.current
     val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
-    val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
+    val readyPaths by thumbRepo.readyPaths.collectAsStateWithLifecycle()
     var menuExpanded by remember { mutableStateOf(false) }
 
-    val thumbFile = remember(video.contentUri, video.dateModifiedSec, thumbVersion) {
+    val thumbFile = remember(video.contentUri, video.dateModifiedSec, readyPaths[video.contentUri]) {
         thumbRepo.getCachedVideoThumbnail(
             contentUri = video.contentUri,
             dateModifiedSec = video.dateModifiedSec,
@@ -206,12 +206,21 @@ fun VideoListItem(
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(video.cleanTitle.ifBlank { video.title }, style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.5.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                video.cleanTitle.ifBlank { video.title },
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (video.resolutionBadge.isNotEmpty()) MetadataBadge(video.resolutionBadge, accent = video.is4K)
                 if (video.extension.isNotEmpty()) MetadataBadge(video.extension)
-                Text(video.formattedSize, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp), maxLines = 1)
+                Text(
+                    video.formattedSize,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                )
             }
         }
         Box {
@@ -401,11 +410,16 @@ fun MusicGroupListItem(
 fun FolderListItem(folder: FolderGroup, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
-    val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
+    val readyPaths by thumbRepo.readyPaths.collectAsStateWithLifecycle()
 
-    val thumbFile = remember(folder.previewUri, folder.newestDateSec, thumbVersion) {
+    val thumbFile = remember(folder.previewUri, folder.previewDateModifiedSec, folder.previewUri?.let { readyPaths[it] }) {
         val uri = folder.previewUri ?: return@remember null
-        thumbRepo.peekVideoThumbnail(uri) ?: thumbRepo.getCachedVideoThumbnail(uri, 0L, 10_000L, 0L)
+        thumbRepo.getCachedVideoThumbnail(
+            contentUri = uri,
+            dateModifiedSec = folder.previewDateModifiedSec,
+            durationMs = folder.previewDurationMs,
+            positionMs = 0L,
+        ) ?: thumbRepo.peekVideoThumbnail(uri, folder.previewDateModifiedSec)
     }
     val request = remember(thumbFile?.absolutePath) {
         thumbFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
@@ -415,19 +429,23 @@ fun FolderListItem(folder: FolderGroup, onClick: () -> Unit, modifier: Modifier 
         modifier = modifier.fillMaxWidth().clip(CardShape).background(OledSurfaceContainer).border(0.5.dp, OledBorder, CardShape).clickable(onClick = onClick).padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Clean cached preview thumbnail with NO giant cyan folder icon in the center
-        Box(modifier = Modifier.width(84.dp).aspectRatio(16f / 10f).clip(FolderThumbShape).background(OledSurfaceHigh)) {
+        // Clean cached preview thumbnail + subtle corner count pill (NO giant center folder icon)
+        Box(modifier = Modifier.width(88.dp).aspectRatio(16f / 10f).clip(FolderThumbShape).background(OledSurfaceHigh)) {
             if (request != null) {
                 AsyncImage(model = request, contentDescription = folder.folderName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
+                        .align(Alignment.BottomEnd)
                         .padding(4.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xBB080B12))
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .background(Color(0xD0080B12))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
                 ) {
-                    Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
+                    Text(
+                        "${folder.videoCount}",
+                        style = MaterialTheme.typography.labelSmall.copy(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                    )
                 }
             } else {
                 Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp).align(Alignment.Center))
@@ -435,9 +453,18 @@ fun FolderListItem(folder: FolderGroup, onClick: () -> Unit, modifier: Modifier 
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(folder.folderName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                folder.folderName,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             Spacer(Modifier.height(3.dp))
-            Text(folder.subtitleLabel, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp), maxLines = 1)
+            Text(
+                folder.subtitleLabel,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                maxLines = 1,
+            )
         }
     }
 }

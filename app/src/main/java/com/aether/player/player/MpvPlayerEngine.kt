@@ -68,6 +68,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
 
     private var mpv: MPVLib? = null
     private var surfaceAttached = false
+    private var activeMediaUri: String? = null
     private var pendingSurface: Surface? = null
     private var pendingSurfaceWidth: Int = 0
     private var pendingSurfaceHeight: Int = 0
@@ -354,6 +355,8 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         attachSurfaceInternal(instance, surface, width, height)
     }
 
+    val currentMediaUri: String? get() = activeMediaUri
+
     private fun attachSurfaceInternal(instance: MPVLib, surface: Surface, width: Int, height: Int) {
         if (!surface.isValid || isDestroyedFlag.get()) return
         runCatching {
@@ -378,7 +381,9 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
                 val start = pendingStartSec
                 pendingLoadUri = null
                 pendingStartSec = 0.0
-                loadImmediate(uri, start)
+                if (uri != activeMediaUri) {
+                    loadImmediate(uri, start)
+                }
             }
         }
     }
@@ -430,6 +435,10 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     fun loadFile(sourceUriOrPath: String, filePathHint: String? = null, startSec: Double = 0.0, requireSurface: Boolean = false) {
         val resolved = resolvePlayableUri(sourceUriOrPath, filePathHint)
         synchronized(lifecycleLock) {
+            // Never reload if this exact media is already active inside libmpv
+            if (resolved == activeMediaUri && mpv != null && isInitializedFlag.get() && !isDestroyedFlag.get()) {
+                return@synchronized
+            }
             if (mpv == null || !isInitializedFlag.get() || isDestroyedFlag.get() || (requireSurface && !surfaceAttached)) {
                 pendingLoadUri = resolved
                 pendingStartSec = startSec
@@ -442,11 +451,15 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     private fun loadImmediate(targetUri: String, startSec: Double) {
         val instance = mpv ?: return
         runCatching {
+            activeMediaUri = targetUri
             instance.setPropertyString("mute", "no")
             instance.setPropertyString("aid", "auto")
+            // Set start directly before loadfile so Frame 1 seeks straight to saved keyframe
             if (startSec > 1.5) {
-                instance.command(arrayOf("loadfile", targetUri, "replace", "0", "start=$startSec"))
+                instance.setPropertyString("start", String.format(Locale.US, "%.2f", startSec))
+                instance.command(arrayOf("loadfile", targetUri, "replace"))
             } else {
+                instance.setPropertyString("start", "none")
                 instance.command(arrayOf("loadfile", targetUri, "replace"))
             }
         }
@@ -548,12 +561,21 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     suspend fun setAudioDelayMs(delayMs: Long) { withLiveEngine { it.setPropertyAsync("audio-delay", MpvNode.of(delayMs / 1000.0)) } }
     suspend fun setSubDelayMs(delayMs: Long) { withLiveEngine { it.setPropertyAsync("sub-delay", MpvNode.of(delayMs / 1000.0)) } }
 
-    suspend fun applySubtitleStyle(fontSize: Int, borderSize: Float, pos: Int, charset: String) {
+    suspend fun applySubtitleStyle(
+        fontSize: Int,
+        borderSize: Float,
+        pos: Int,
+        charset: String,
+        colorHex: String = "#FFFFFFFF",
+        backgroundEnabled: Boolean = false,
+    ) {
         withLiveEngine { instance ->
             instance.setPropertyAsync("sub-font-size", MpvNode.of(fontSize.coerceIn(20, 96).toLong()))
             instance.setPropertyAsync("sub-border-size", MpvNode.of(borderSize.coerceIn(0f, 8f).toDouble()))
             instance.setPropertyAsync("sub-pos", MpvNode.of(pos.coerceIn(30, 100).toLong()))
             instance.setPropertyAsync("sub-codepage", MpvNode.of(charset))
+            instance.setPropertyAsync("sub-color", MpvNode.of(colorHex))
+            instance.setPropertyAsync("sub-back-color", MpvNode.of(if (backgroundEnabled) "#AA000000" else "#00000000"))
         }
     }
 

@@ -230,6 +230,8 @@ data class FolderGroup(
     val totalSizeBytes: Long,
     val newestDateSec: Long,
     val previewUri: String?,
+    val previewDateModifiedSec: Long = 0L,
+    val previewDurationMs: Long = 0L,
     val subtitleLabel: String = "",
 )
 
@@ -239,6 +241,8 @@ data class SeriesGroup(
     val seasons: Map<Int, List<EpisodeItem>>,
     val totalEpisodes: Int,
     val previewUri: String?,
+    val previewDateModifiedSec: Long = 0L,
+    val previewDurationMs: Long = 0L,
     val newestDateSec: Long,
     val subtitleLabel: String = "",
 )
@@ -406,6 +410,7 @@ data class AppSettings(
     val oledAccent: OledAccent = OledAccent.CYAN,
     val autoSkipIntroHint: Boolean = true,
     val autoPlayNext: Boolean = true,
+    val autoResumeAfterUnlock: Boolean = true,
     val networkCacheMb: Int = 64,
     val customShaderPath: String? = null,
     val customShaderName: String? = null,
@@ -414,8 +419,26 @@ data class AppSettings(
     val subBorderSize: Float = 2.5f,
     val subPos: Int = 95,
     val subCharset: String = "auto",
+    val subFontColorHex: String = "#FFFFFFFF",
+    val subBackgroundEnabled: Boolean = false,
+    val preferredSubLanguage: String = "en",
+    val openSubtitlesApiKey: String = "",
+    val subDlApiKey: String = "",
     val adaptiveWeights: AdaptiveOrientationWeights = AdaptiveOrientationWeights(),
     val bluetoothProfiles: List<BluetoothAudioProfile> = emptyList(),
     val customEqPresets: List<CustomEqPreset> = emptyList(),
     val networkServers: List<NetworkServer> = emptyList(),
+)
+
+@Immutable
+data class OnlineSubtitleResult(
+    val id: String,
+    val provider: String,
+    val title: String,
+    val language: String,
+    val fileId: String = "",
+    val downloadUrl: String = "",
+    val downloadCount: Int = 0,
+    val isHashMatch: Boolean = false,
+    val format: String = "SRT",
 )

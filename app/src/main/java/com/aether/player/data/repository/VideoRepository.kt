@@ -96,6 +96,7 @@ class VideoRepository(
         subDelayMs: Long,
         aspectMode: AspectMode,
         speed: Double,
+        externalSubPath: String? = null,
     ) = withContext(Dispatchers.IO) {
         val existing = videoDao.getPlaybackState(mediaKey)
         val sanitizedPosition = if (durationMs > 0L && positionMs > (durationMs * 0.98).toLong()) {
@@ -116,8 +117,14 @@ class VideoRepository(
                 subDelayMs = subDelayMs,
                 aspectMode = aspectMode.name,
                 speed = speed,
+                externalSubPath = externalSubPath ?: existing?.externalSubPath.orEmpty(),
             ),
         )
+    }
+
+    suspend fun saveExternalSubPath(mediaKey: String, path: String) = withContext(Dispatchers.IO) {
+        val existing = videoDao.getPlaybackState(mediaKey) ?: VideoPlaybackStateEntity(mediaKey = mediaKey)
+        videoDao.upsertPlaybackState(existing.copy(externalSubPath = path, lastPlayedMs = System.currentTimeMillis()))
     }
 }
 

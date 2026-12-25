@@ -230,7 +230,12 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             seriesName != null -> catalog.graph.episodesBySeries[seriesName].orEmpty()
             else -> matchedVideos
         }
-        val sortedVideos = GlobalMediaSorter.sortMedia(scopedVideos, sortConfig)
+        val effectiveSortConfig = if (seriesName != null && sortConfig.field == GlobalSortField.DATE_MODIFIED) {
+            GlobalSortConfig(GlobalSortField.NAME, SortDirection.ASC)
+        } else {
+            sortConfig
+        }
+        val sortedVideos = GlobalMediaSorter.sortMedia(scopedVideos, effectiveSortConfig)
 
         val folderName = folderPath?.let { path ->
             sortedFolders.firstOrNull { it.folderPath == path }?.folderName ?: path.substringAfterLast('/')

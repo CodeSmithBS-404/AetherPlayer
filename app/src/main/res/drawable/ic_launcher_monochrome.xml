@@ -4,11 +4,26 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Monochrome silhouette matching exact safe zone x=[24..84], y=[24..84] -->
+
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M54,26 L30,78 L42.5,78 L54,50 L65.5,78 L78,78 Z" />
+        android:pathData="M36.5,33.5 A26.5,26.5 0 1,1 57.5,80.2"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="5.4"
+        android:strokeLineCap="round" />
+
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M48.5,58 L63.5,67 L48.5,76 Z" />
+        android:pathData="M43.2,78.1 A26.5,26.5 0 0,1 28.8,45.8"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="5.4"
+        android:strokeLineCap="round" />
+
+    <path
+        android:pathData="M45.5,39.5 C45.5,37.8 47.4,36.8 48.9,37.7 L69.8,51.2 C71.1,52.0 71.1,54.0 69.8,54.8 L48.9,68.3 C47.4,69.2 45.5,68.2 45.5,66.5 Z"
+        android:fillColor="#FFFFFFFF" />
+
+    <path
+        android:pathData="M31.6,38.4m-2.1,0a2.1,2.1 0,1 1,4.2 0a2.1,2.1 0,1 1,-4.2 0"
+        android:fillColor="#FFFFFFFF" />
 </vector>

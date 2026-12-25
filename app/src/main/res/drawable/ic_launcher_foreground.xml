@@ -5,61 +5,76 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- ALL artwork strictly inside safe zone x=[24..84], y=[24..84] (~56dp optical size) -->
 
-    <!-- Left folded wing facet of prism "A" (electric cyan -> indigo) -->
-    <path android:pathData="M54,26 L30,78 L42.5,78 L54,50 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:startX="30"
-                android:startY="26"
-                android:endX="54"
-                android:endY="78"
-                android:type="linear">
-                <item android:color="#FF22D3EE" android:offset="0" />
-                <item android:color="#FF6366F1" android:offset="1" />
-            </gradient>
-        </aapt:attr>
-    </path>
+    <!-- Symmetrical Cinema Play Triangle inside a Broken Orbital Soundwave Ring -->
+    <!-- All paths strictly inside the 66x66dp adaptive safe zone (x=[24..84], y=[24..84]) -->
 
-    <!-- Right folded wing facet of prism "A" (indigo -> violet) -->
-    <path android:pathData="M54,26 L78,78 L65.5,78 L54,50 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:startX="54"
-                android:startY="26"
-                android:endX="78"
-                android:endY="78"
-                android:type="linear">
-                <item android:color="#FF22D3EE" android:offset="0" />
-                <item android:color="#FF6366F1" android:offset="0.52" />
-                <item android:color="#FFA855F7" android:offset="1" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- Lower inner cross-prism shadow wing for 3D folded look -->
+    <!-- Primary Orbital Arc (top-left sweeping clockwise past right) -->
     <path
-        android:fillColor="#380B1020"
-        android:pathData="M42.5,78 L54,50 L58,60 L48,78 Z" />
-
-    <!-- Crisp luminous play-prism triangle nestled inside the A -->
-    <path android:pathData="M48.5,58 L63.5,67 L48.5,76 Z">
-        <aapt:attr name="android:fillColor">
+        android:pathData="M36.5,33.5 A26.5,26.5 0 1,1 57.5,80.2"
+        android:fillColor="#00000000"
+        android:strokeWidth="5.4"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
             <gradient
-                android:startX="48.5"
-                android:startY="58"
-                android:endX="63.5"
-                android:endY="76"
-                android:type="linear">
-                <item android:color="#FFFFFFFF" android:offset="0" />
-                <item android:color="#FFA5F3FC" android:offset="1" />
+                android:type="linear"
+                android:startX="28"
+                android:startY="28"
+                android:endX="80"
+                android:endY="80">
+                <item android:color="#FF06B6D4" android:offset="0.0" />
+                <item android:color="#FF38BDF8" android:offset="0.48" />
+                <item android:color="#FF7C3AED" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Clean upper highlight facet -->
+    <!-- Counter Orbital Arc (bottom-left soundwave segment) -->
     <path
-        android:fillColor="#66FFFFFF"
-        android:pathData="M54,26 L57.8,35 L54,41 L50.2,35 Z" />
+        android:pathData="M43.2,78.1 A26.5,26.5 0 0,1 28.8,45.8"
+        android:fillColor="#00000000"
+        android:strokeWidth="5.4"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="28"
+                android:startY="45"
+                android:endX="44"
+                android:endY="80">
+                <item android:color="#FF38BDF8" android:offset="0.0" />
+                <item android:color="#FF06B6D4" android:offset="0.55" />
+                <item android:color="#FF7C3AED" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Center Cinema Play Triangle with soft rounded visual vertices -->
+    <path android:pathData="M45.5,39.5 C45.5,37.8 47.4,36.8 48.9,37.7 L69.8,51.2 C71.1,52.0 71.1,54.0 69.8,54.8 L48.9,68.3 C47.4,69.2 45.5,68.2 45.5,66.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="45"
+                android:startY="38"
+                android:endX="71"
+                android:endY="68">
+                <item android:color="#FF06B6D4" android:offset="0.0" />
+                <item android:color="#FF38BDF8" android:offset="0.45" />
+                <item android:color="#FF7C3AED" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp specular highlight edge on the upper facet of the Play Triangle -->
+    <path
+        android:pathData="M47.8,40.4 L66.8,52.2"
+        android:fillColor="#00000000"
+        android:strokeColor="#99E0F2FE"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round" />
+
+    <!-- Subtle inner cyan pulse dot at the ring gap -->
+    <path
+        android:pathData="M31.6,38.4m-2.1,0a2.1,2.1 0,1 1,4.2 0a2.1,2.1 0,1 1,-4.2 0"
+        android:fillColor="#FF38BDF8" />
 </vector>

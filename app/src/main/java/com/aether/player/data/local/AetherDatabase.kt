@@ -45,7 +45,7 @@ interface BookmarkDao {
         VaultItemEntity::class,
         BookmarkEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class AetherDatabase : RoomDatabase() {

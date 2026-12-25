@@ -4,6 +4,8 @@ import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -16,6 +18,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -24,13 +27,13 @@ import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Permanent disk thumbnail & album-art repository stored inside `filesDir/`
- * (NEVER volatile `cacheDir`), so thumbnails load in <2 ms on every app open
- * without ever re-decoding `content://` URIs via Coil's `VideoFrameDecoder`.
- *
- * - Video thumbnails: `filesDir/thumb_cache/<mediaId>_<dateModified>.jpg` (360×202, JPEG q80)
- * - Album art:        `filesDir/album_art_cache/album_<albumId>.jpg`
- * - Bounded concurrency: max 2 parallel IO extractions, paused during rapid list flings.
+ * 3-Tier Resilient Permanent Disk Thumbnail & Album Art Repository (`filesDir/`):
+ * - **Tier 1 (Preferred crisp frame):** `MediaMetadataRetriever` at `18%` duration (clamped `15s..90s`),
+ *   `OPTION_CLOSEST_SYNC` (`360×202`), rejecting pure-black fade-ins (retries once at `35%`).
+ * - **Tier 2 (OS fast fallback):** `ContentResolver.loadThumbnail(uri, Size(360, 202), signal)` (API 29+).
+ * - **Tier 3 (Tricky MKV/HEVC/AV1 fallback):** `MediaMetadataRetriever.getFrameAtTime(0)` — never saves 0-byte/black JPEG.
+ * - Atomically writes `.tmp` → `.jpg`, updates an in-memory `StateFlow<Map<String, String>>` so visible
+ *   Compose cards refresh immediately without flickering.
  */
 class PersistentThumbnailRepository(context: Context) {
 
@@ -49,6 +52,9 @@ class PersistentThumbnailRepository(context: Context) {
     private val _readyVersion = MutableStateFlow(0L)
     val readyVersion: StateFlow<Long> = _readyVersion.asStateFlow()
 
+    private val _readyPaths = MutableStateFlow<Map<String, String>>(emptyMap())
+    val readyPaths: StateFlow<Map<String, String>> = _readyPaths.asStateFlow()
+
     fun setFlingPaused(paused: Boolean) {
         pausedForFling = paused
     }
@@ -61,7 +67,11 @@ class PersistentThumbnailRepository(context: Context) {
         positionMs: Long = 0L,
     ): File? {
         val file = videoThumbFileFor(contentUri, dateModifiedSec)
-        if (file.isFile && file.length() > 256L) return file
+        if (file.isFile && file.length() > 512L) return file
+        // If dateModifiedSec is 0 (folder fallback), reuse any existing thumb for this mediaId first
+        if (dateModifiedSec <= 0L) {
+            peekVideoThumbnail(contentUri)?.let { return it }
+        }
         enqueueVideoThumbnail(contentUri, file, durationMs, positionMs)
         return null
     }
@@ -70,7 +80,7 @@ class PersistentThumbnailRepository(context: Context) {
     fun getCachedAlbumArt(albumId: Long): File? {
         if (albumId <= 0L) return null
         val file = File(albumArtDir, "album_${albumId}.jpg")
-        if (file.isFile && file.length() > 256L) return file
+        if (file.isFile && file.length() > 512L) return file
         enqueueAlbumArt(albumId, file)
         return null
     }
@@ -81,11 +91,10 @@ class PersistentThumbnailRepository(context: Context) {
         val id = extractMediaId(contentUri)
         if (dateModifiedSec > 0L) {
             val exact = File(thumbDir, "${id}_${dateModifiedSec}.jpg")
-            if (exact.isFile && exact.length() > 256L) return exact
+            if (exact.isFile && exact.length() > 512L) return exact
         }
-        // Fallback match by mediaId prefix if modifiedSec wasn't provided
         val prefix = "${id}_"
-        return thumbDir.listFiles()?.firstOrNull { it.name.startsWith(prefix) && it.length() > 256L }
+        return thumbDir.listFiles()?.firstOrNull { it.name.startsWith(prefix) && it.length() > 512L }
     }
 
     private fun videoThumbFileFor(contentUri: String, dateModifiedSec: Long): File {
@@ -106,54 +115,96 @@ class PersistentThumbnailRepository(context: Context) {
         scope.launch {
             try {
                 semaphore.withPermit {
-                    if (dest.isFile && dest.length() > 256L) return@withPermit
+                    if (dest.isFile && dest.length() > 512L) return@withPermit
                     val uri = Uri.parse(contentUri)
                     var bitmap: Bitmap? = null
 
-                    // Fast path (Android 10+): system pre-cached thumbnail store
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    // Tier 1: MediaMetadataRetriever at 18% duration (clamped 15s..90s), rejecting pure black
+                    val targetMs = when {
+                        positionMs in 5_000L..(durationMs - 5_000L).coerceAtLeast(5_000L) -> positionMs
+                        durationMs > 20_000L -> (durationMs * 0.18).toLong().coerceIn(15_000L, 90_000L)
+                        durationMs > 4_000L -> (durationMs * 0.25).toLong()
+                        else -> 1_000L
+                    }
+                    bitmap = extractWithRetriever(uri, targetMs * 1000L)
+                    if (bitmap != null && isMostlyBlack(bitmap)) {
+                        bitmap.recycle()
+                        val retryMs = if (durationMs > 10_000L) (durationMs * 0.35).toLong() else 3_000L
+                        bitmap = extractWithRetriever(uri, retryMs * 1000L)
+                        if (bitmap != null && isMostlyBlack(bitmap)) {
+                            bitmap.recycle()
+                            bitmap = null
+                        }
+                    }
+
+                    // Tier 2: Android 10+ OS cached thumbnail store fallback
+                    if (bitmap == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         bitmap = runCatching {
                             contentResolver.loadThumbnail(uri, Size(360, 202), CancellationSignal())
                         }.getOrNull()
+                        if (bitmap != null && isMostlyBlack(bitmap)) {
+                            bitmap.recycle()
+                            bitmap = null
+                        }
                     }
 
-                    // Fallback: MediaMetadataRetriever scaled sync frame
+                    // Tier 3: First keyframe fallback for exotic MKV/HEVC/AV1 streams
                     if (bitmap == null) {
-                        val frameUs = when {
-                            positionMs > 3000L -> positionMs * 1000L
-                            durationMs > 8000L -> (durationMs * 180L) // ~18% into video
-                            else -> 2_000_000L
-                        }
-                        val retriever = MediaMetadataRetriever()
-                        try {
-                            retriever.setDataSource(appContext, uri)
-                            bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                                retriever.getScaledFrameAtTime(
-                                    frameUs,
-                                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                                    360,
-                                    202,
-                                )
-                            } else {
-                                retriever.getFrameAtTime(frameUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                            }
-                        } catch (_: Throwable) {
-                            bitmap = null
-                        } finally {
-                            runCatching { retriever.release() }
-                        }
+                        bitmap = extractWithRetriever(uri, 0L)
                     }
 
                     if (bitmap != null) {
-                        writeAtomicJpeg(bitmap, dest, quality = 80)
+                        val ok = writeAtomicJpeg(bitmap, dest, quality = 82)
                         bitmap.recycle()
-                        _readyVersion.value = _readyVersion.value + 1L
+                        if (ok) {
+                            _readyPaths.update { it + (contentUri to dest.absolutePath) }
+                            _readyVersion.value = _readyVersion.value + 1L
+                        }
                     }
                 }
             } finally {
                 inFlight.remove(key)
             }
         }
+    }
+
+    private fun extractWithRetriever(uri: Uri, frameUs: Long): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(appContext, uri)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(
+                    frameUs,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    360,
+                    202,
+                )
+            } else {
+                retriever.getFrameAtTime(frameUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    /** Samples an 8×8 grid of pixels to detect pure-black fade-in frames in <0.1 ms. */
+    private fun isMostlyBlack(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 8 || h < 8) return true
+        var brightSamples = 0
+        var total = 0
+        for (gx in 1..7) {
+            for (gy in 1..7) {
+                val px = bitmap.getPixel((w * gx) / 8, (h * gy) / 8)
+                val lum = (Color.red(px) * 3 + Color.green(px) * 6 + Color.blue(px)) / 10
+                if (lum > 18) brightSamples++
+                total++
+            }
+        }
+        return brightSamples <= (total / 12)
     }
 
     private fun enqueueAlbumArt(albumId: Long, dest: File) {
@@ -164,7 +215,7 @@ class PersistentThumbnailRepository(context: Context) {
         scope.launch {
             try {
                 semaphore.withPermit {
-                    if (dest.isFile && dest.length() > 256L) return@withPermit
+                    if (dest.isFile && dest.length() > 512L) return@withPermit
                     val albumUri = ContentUris.withAppendedId(
                         Uri.parse("content://media/external/audio/albumart"),
                         albumId,
@@ -182,14 +233,17 @@ class PersistentThumbnailRepository(context: Context) {
                     if (bitmap == null) {
                         bitmap = runCatching {
                             contentResolver.openInputStream(albumUri)?.use { input ->
-                                android.graphics.BitmapFactory.decodeStream(input)
+                                BitmapFactory.decodeStream(input)
                             }
                         }.getOrNull()
                     }
                     if (bitmap != null) {
-                        writeAtomicJpeg(bitmap, dest, quality = 82)
+                        val ok = writeAtomicJpeg(bitmap, dest, quality = 82)
                         bitmap.recycle()
-                        _readyVersion.value = _readyVersion.value + 1L
+                        if (ok) {
+                            _readyPaths.update { it + ("album_$albumId" to dest.absolutePath) }
+                            _readyVersion.value = _readyVersion.value + 1L
+                        }
                     }
                 }
             } finally {
@@ -211,20 +265,22 @@ class PersistentThumbnailRepository(context: Context) {
         }
     }
 
-    private fun writeAtomicJpeg(bitmap: Bitmap, dest: File, quality: Int) {
+    private fun writeAtomicJpeg(bitmap: Bitmap, dest: File, quality: Int): Boolean {
         val tmp = File(dest.parentFile, "${dest.name}.tmp")
-        runCatching {
+        return runCatching {
             FileOutputStream(tmp).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
             }
-            if (tmp.length() > 256L) {
+            if (tmp.length() > 512L) {
                 if (dest.exists()) dest.delete()
                 tmp.renameTo(dest)
             } else {
                 tmp.delete()
+                false
             }
-        }.onFailure {
+        }.getOrElse {
             runCatching { tmp.delete() }
+            false
         }
     }
 

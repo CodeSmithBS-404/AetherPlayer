@@ -12,12 +12,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -69,10 +69,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -83,8 +84,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aether.player.core.model.AudioDspPreset
 import com.aether.player.core.model.AudioEqState
-import com.aether.player.core.model.BookmarkItem
 import com.aether.player.core.model.ChapterInfo
+import com.aether.player.core.model.OnlineSubtitleResult
 import com.aether.player.core.model.ScreenLockMode
 import com.aether.player.core.model.UpscalePreset
 import com.aether.player.core.model.VideoEqState
@@ -94,9 +95,9 @@ import com.aether.player.player.PlayerSheet
 import com.aether.player.player.PlayerUiState
 import kotlinx.coroutines.flow.StateFlow
 
-// Sleek high-contrast Frosted-Pill style (#B30B0F19 + subtle 1dp hairline border)
-private val FrostedPillBg = Color(0xB30B0F19)
-private val FrostedPillBorder = Color(0x28FFFFFF)
+// Signature Thick-Bar Frosted Pill Palette (#B80B101B + 1dp white-12% hairline border)
+private val FrostedPillBg = Color(0xB80B101B)
+private val FrostedPillBorder = Color(0x1FFFFFFF)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -128,6 +129,10 @@ fun PlayerHud(
     onLoadDiscoveredSub: (String) -> Unit,
     onSubDelayChange: (Long) -> Unit,
     onPickExternalSub: () -> Unit,
+    onUpdateSubStyle: (Int, Int, Float, String, Boolean) -> Unit,
+    onSetPreferredSubLang: (String) -> Unit,
+    onSearchOnlineSubs: (String, String, String, String) -> Unit,
+    onDownloadOnlineSub: (OnlineSubtitleResult) -> Unit,
     onSelectUpscalePreset: (UpscalePreset) -> Unit,
     onToggleCompareBypass: () -> Unit,
     onToggleDeband: () -> Unit,
@@ -170,7 +175,7 @@ fun PlayerHud(
 
     AnimatedVisibility(visible = state.skipChapterPrompt != null && state.screenLockMode == ScreenLockMode.NONE, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
         state.skipChapterPrompt?.let { chapter ->
-            Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(end = 18.dp, bottom = 128.dp), contentAlignment = Alignment.BottomEnd) {
+            Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(end = 18.dp, bottom = 148.dp), contentAlignment = Alignment.BottomEnd) {
                 Row(
                     modifier = Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary).clickable(onClick = onSkipIntro).padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -221,18 +226,18 @@ fun PlayerHud(
 
     AnimatedVisibility(visible = state.isHudVisible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Subtle edge scrims for extra contrast over bright HDR/white frames
+            // Soft edge scrims so controls stay crisp over bright HDR scenes
             Box(modifier = Modifier.fillMaxWidth().height(92.dp).align(Alignment.TopCenter).background(Brush.verticalGradient(listOf(Color(0x99000000), Color.Transparent))))
-            Box(modifier = Modifier.fillMaxWidth().height(175.dp).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xC2000000)))))
+            Box(modifier = Modifier.fillMaxWidth().height(190.dp).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000)))))
 
             Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 10.dp, vertical = 8.dp)) {
-                // --- Top Bar: Frosted Pill Containers ---
+                // --- TOP ROW: Three Separated Frosted Pills ---
                 Row(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Left Pill: [← Home | Clean Title]
+                    // Pill 1: [← | Home | Clean Title]
                     GlassPill(modifier = Modifier.weight(1f)) {
                         Row(
                             modifier = Modifier.padding(end = 12.dp),
@@ -248,25 +253,26 @@ fun PlayerHud(
                                 text = state.title,
                                 style = MaterialTheme.typography.titleMedium.copy(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).padding(start = 4.dp).basicMarquee(),
                             )
                         }
                     }
 
-                    // Status Pill: [• HW • 24fps]
+                    // Pill 2: [• HW • 24fps]
                     GlassPill(modifier = Modifier.clickable { onOpenSheet(PlayerSheet.INFO) }) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             val isHw = state.hwdecLabel.startsWith("mediacodec")
                             Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (isHw) MaterialTheme.colorScheme.primary else Color(0xFFF59E0B)))
-                            Text(state.decoderBadge, style = MaterialTheme.typography.labelSmall.copy(color = Color.White, fontSize = 10.5.sp), maxLines = 1)
+                            Text(state.decoderBadge, style = MaterialTheme.typography.labelSmall.copy(color = Color.White, fontSize = 10.5.sp), maxLines = 1, softWrap = false)
                         }
                     }
 
-                    // Action Pill: [Headphones | PiP | Lock]
+                    // Pill 3: [Headphones (BgPlay) | PiP | Lock]
                     GlassPill {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
@@ -296,11 +302,11 @@ fun PlayerHud(
                     }
                 }
 
-                // --- Center Transport Controls: High-Contrast Dark Circular Buttons + Cyan Ring ---
+                // --- CENTER TRANSPORT CONTROLS: Dark Circular Buttons + Glowing Cyan Ring ---
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(32.dp),
+                    horizontalArrangement = Arrangement.spacedBy(34.dp),
                 ) {
                     CenterCircleButton(Icons.Rounded.Replay10, "Back", 56, 28, primary = false) { onSeekBy(-state.settings.doubleTapSeekSec.toDouble()) }
                     CenterCircleButton(
@@ -314,66 +320,84 @@ fun PlayerHud(
                     CenterCircleButton(Icons.Rounded.Forward10, "Forward", 56, 28, primary = false) { onSeekBy(state.settings.doubleTapSeekSec.toDouble()) }
                 }
 
-                // --- Bottom Dock: Frosted Seekbar Pill + Frosted Action Pill ---
+                // --- BOTTOM DOCK: Thick Capsule Seekbar Pill + Split Bottom Action Pills ---
                 Column(
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Frosted Seekbar Container + YouTube-style tappable Chapter Title
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(FrostedPillBg)
-                            .border(1.dp, FrostedPillBorder, RoundedCornerShape(20.dp))
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            state.currentChapterTitle?.let { chTitle ->
-                                Row(
-                                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { onOpenSheet(PlayerSheet.CHAPTERS) }.padding(horizontal = 4.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(chTitle, style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary, fontSize = 11.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("›", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
-                                }
+                    // Optional YouTube-style tappable Chapter Title
+                    state.currentChapterTitle?.let { chTitle ->
+                        GlassPill(modifier = Modifier.clickable { onOpenSheet(PlayerSheet.CHAPTERS) }) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(chTitle, style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary, fontSize = 11.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("›", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
                             }
-                            DecoupledChapterSeekBar(
-                                positionFlow = positionFlow,
-                                durationSec = state.durationSec,
-                                chapters = state.chapters,
-                                bookmarks = state.bookmarks,
-                                onSeekFast = onSeekFast,
-                                onSeekExact = onSeekTo,
-                            )
                         }
                     }
 
-                    // Frosted Action Pill Bar (fits cleanly in both Portrait & Landscape)
+                    // SIGNATURE THICK-BAR FROSTED CAPSULE SEEKBAR (28dp corners, 13dp track, 4x24dp glowing cyan indicator)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(28.dp))
                             .background(FrostedPillBg)
-                            .border(1.dp, FrostedPillBorder, RoundedCornerShape(20.dp)),
+                            .border(1.dp, FrostedPillBorder, RoundedCornerShape(28.dp))
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
                     ) {
-                        Row(
+                        ThickCapsuleSeekBar(
+                            positionFlow = positionFlow,
+                            durationSec = state.durationSec,
+                            chapters = state.chapters,
+                            onSeekFast = onSeekFast,
+                            onSeekExact = onSeekTo,
+                        )
+                    }
+
+                    // BOTTOM ACTION ROW: Left Frosted Pill + Right Frosted Pill (responsive scroll in Portrait)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
+                                .weight(1f)
+                                .clip(RoundedCornerShape(26.dp))
+                                .background(FrostedPillBg)
+                                .border(1.dp, FrostedPillBorder, RoundedCornerShape(26.dp)),
                         ) {
-                            ActionButton(Icons.Rounded.Audiotrack, "Audio") { onOpenSheet(PlayerSheet.AUDIO) }
-                            ActionButton(Icons.Rounded.Subtitles, "Sub") { onOpenSheet(PlayerSheet.SUBTITLE) }
-                            ActionButton(Icons.Rounded.Speed, state.speedLabel) { onOpenSheet(PlayerSheet.SPEED) }
-                            ActionButton(Icons.Rounded.AutoAwesome, "Video") { onOpenSheet(PlayerSheet.VIDEO) }
-                            ActionButton(Icons.AutoMirrored.Rounded.List, "Chapters") { onOpenSheet(PlayerSheet.CHAPTERS) }
-                            ActionButton(Icons.Rounded.AspectRatio, state.aspectMode.label, onCycleAspect)
-                            ActionButton(Icons.Rounded.ScreenRotation, "Rotate", onToggleOrientation)
-                            ActionButton(Icons.Rounded.MoreHoriz, "Tools") { onOpenSheet(PlayerSheet.TOOLS) }
+                            Row(
+                                modifier = Modifier
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ActionButton(Icons.Rounded.Audiotrack, "Audio") { onOpenSheet(PlayerSheet.AUDIO) }
+                                ActionButton(Icons.Rounded.Subtitles, "Sub") { onOpenSheet(PlayerSheet.SUBTITLE) }
+                                ActionButton(Icons.Rounded.AutoAwesome, "Video") { onOpenSheet(PlayerSheet.VIDEO) }
+                                ActionButton(Icons.AutoMirrored.Rounded.List, "Ch") { onOpenSheet(PlayerSheet.CHAPTERS) }
+                                ActionButton(Icons.Rounded.Speed, state.speedLabel) { onOpenSheet(PlayerSheet.SPEED) }
+                                ActionButton(Icons.Rounded.MoreHoriz, "Tools") { onOpenSheet(PlayerSheet.TOOLS) }
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(26.dp))
+                                .background(FrostedPillBg)
+                                .border(1.dp, FrostedPillBorder, RoundedCornerShape(26.dp)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ActionButton(Icons.Rounded.AspectRatio, state.aspectMode.label, onCycleAspect)
+                                ActionButton(Icons.Rounded.ScreenRotation, "Rotate", onToggleOrientation)
+                            }
                         }
                     }
                 }
@@ -391,7 +415,19 @@ fun PlayerHud(
 
     when (state.activeSheet) {
         PlayerSheet.AUDIO -> AudioSuiteSheet(state, onSelectAudio, onSelectDspPreset, onAudioDelayChange, onSaveBtProfile, onUpdateAudioEq, onSaveCustomEq, onBoostVolumeChange, onCloseSheet)
-        PlayerSheet.SUBTITLE -> SubtitleSuiteSheet(state, onSelectSub, onSelectSecondarySub, onLoadDiscoveredSub, onSubDelayChange, onPickExternalSub, onCloseSheet)
+        PlayerSheet.SUBTITLE -> SubtitleSuiteSheet(
+            state = state,
+            onSelectPrimary = onSelectSub,
+            onSelectSecondary = onSelectSecondarySub,
+            onLoadDiscoveredSub = onLoadDiscoveredSub,
+            onSubDelayChange = onSubDelayChange,
+            onPickExternalSub = onPickExternalSub,
+            onUpdateStyle = onUpdateSubStyle,
+            onSetPreferredLang = onSetPreferredSubLang,
+            onSearchOnline = onSearchOnlineSubs,
+            onDownloadOnline = onDownloadOnlineSub,
+            onDismiss = onCloseSheet,
+        )
         PlayerSheet.VIDEO -> VideoUpscaleSheet(state, onSelectUpscalePreset, onToggleCompareBypass, onToggleDeband, onUpdateVideoEq, onCloseSheet)
         PlayerSheet.SPEED -> SpeedSheet(state.speed, onSetSpeed, onCloseSheet)
         PlayerSheet.QUEUE -> VideoQueueSheet(state.mediaKey, { v -> onPlayQueueVideo(v) }, onCloseSheet)
@@ -404,17 +440,17 @@ fun PlayerHud(
 }
 
 /**
- * Decoupled Drag-State Seekbar (NEVER snaps back!):
- * - Local `isUserSeeking`, `dragPreviewSeconds`, and `seekLockUntilMs` (450 ms settle lock).
- * - Vertical slide-up shifts sensitivity (`Normal` -> `0.5x` -> `0.25x`).
- * - Floating preview bubble displays target timestamp + matching chapter title.
+ * Signature Thick-Bar Capsule Seekbar:
+ * - `13dp` tall rounded track with glowing `4dp × 24dp` vertical cyan scrub bar indicator.
+ * - Clean chapter ticks ONLY when `chapters.size > 1` (zero stray dots when absent).
+ * - Decoupled drag-lock (`isUserSeeking` + 450 ms settle lock) so dragging NEVER snaps back.
+ * - Vertical slide-up fine scrubbing (`Normal` → `0.5x` → `0.25x`).
  */
 @Composable
-private fun DecoupledChapterSeekBar(
+private fun ThickCapsuleSeekBar(
     positionFlow: StateFlow<Double>,
     durationSec: Double,
     chapters: List<ChapterInfo>,
-    bookmarks: List<BookmarkItem>,
     onSeekFast: (Double) -> Unit,
     onSeekExact: (Double) -> Unit,
 ) {
@@ -436,29 +472,49 @@ private fun DecoupledChapterSeekBar(
     val displaySec = if (isLocked) dragPreviewSec.toDouble() else livePosSec
     val displayFraction = (displaySec / safeDuration).toFloat().coerceIn(0f, 1f)
     val previewChapter = remember(chapters, displaySec) {
-        chapters.lastOrNull { it.startSeconds <= displaySec }?.title
+        if (chapters.size > 1) chapters.lastOrNull { it.startSeconds <= displaySec }?.title else null
     }
     val primaryColor = MaterialTheme.colorScheme.primary
 
-    Column {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (isUserSeeking) {
-            Box(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp), contentAlignment = Alignment.Center) {
-                GlassPill {
-                    Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(Formatters.formatDurationSeconds(displaySec), style = MaterialTheme.typography.labelMedium.copy(color = primaryColor, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"))
-                        previewChapter?.let { Text(it, style = MaterialTheme.typography.labelSmall.copy(color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                        if (sensitivityLabel != "Normal") Text(sensitivityLabel, style = MaterialTheme.typography.labelSmall.copy(color = Color(0xFFF59E0B)))
-                    }
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xE0070A12))
+                        .border(0.75.dp, primaryColor.copy(alpha = 0.45f), RoundedCornerShape(50))
+                        .padding(horizontal = 12.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(Formatters.formatDurationSeconds(displaySec), style = MaterialTheme.typography.labelMedium.copy(color = primaryColor, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"))
+                    previewChapter?.let { Text(it, style = MaterialTheme.typography.labelSmall.copy(color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    if (sensitivityLabel != "Normal") Text(sensitivityLabel, style = MaterialTheme.typography.labelSmall.copy(color = Color(0xFFF59E0B)))
                 }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(Formatters.formatDurationSeconds(displaySec), style = MaterialTheme.typography.labelMedium.copy(color = Color.White, fontFeatureSettings = "tnum"))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                Formatters.formatDurationSeconds(displaySec),
+                style = MaterialTheme.typography.labelMedium.copy(color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                softWrap = false,
+            )
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .height(28.dp)
                     .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+                    .pointerInput(safeDuration) {
+                        detectTapGestures { offset ->
+                            val frac = (offset.x / trackWidthPx).coerceIn(0f, 1f)
+                            val target = (frac * safeDuration)
+                            dragPreviewSec = target.toFloat()
+                            seekLockUntilMs = SystemClock.elapsedRealtime() + 450L
+                            onSeekExact(target)
+                        }
+                    }
                     .pointerInput(safeDuration) {
                         detectDragGestures(
                             onDragStart = { offset ->
@@ -490,35 +546,73 @@ private fun DecoupledChapterSeekBar(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(modifier = Modifier.fillMaxWidth().height(16.dp)) {
-                    val cy = size.height / 2f
-                    val trackH = 4.dp.toPx()
-                    drawLine(Color(0x40FFFFFF), Offset(0f, cy), Offset(size.width, cy), strokeWidth = trackH, cap = StrokeCap.Round)
-                    val thumbX = (size.width * displayFraction).coerceIn(0f, size.width)
-                    drawLine(primaryColor, Offset(0f, cy), Offset(thumbX, cy), strokeWidth = trackH, cap = StrokeCap.Round)
-                    // Chapter divider notches
+                Canvas(modifier = Modifier.fillMaxWidth().height(26.dp)) {
+                    val trackH = 13.dp.toPx()
+                    val trackTop = (size.height - trackH) / 2f
+                    val radius = CornerRadius(trackH / 2f, trackH / 2f)
+
+                    // Background thick rounded track
+                    drawRoundRect(
+                        color = Color(0x36FFFFFF),
+                        topLeft = Offset(0f, trackTop),
+                        size = Size(size.width, trackH),
+                        cornerRadius = radius,
+                    )
+
+                    // Played filled bar
+                    val fillW = (size.width * displayFraction).coerceIn(0f, size.width)
+                    if (fillW > 0f) {
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(listOf(primaryColor.copy(alpha = 0.78f), primaryColor)),
+                            topLeft = Offset(0f, trackTop),
+                            size = Size(fillW, trackH),
+                            cornerRadius = radius,
+                        )
+                    }
+
+                    // Chapter tick marks ONLY when embedded chapters actually exist (>1)
                     if (chapters.size > 1 && durationSec > 5.0) {
                         for (ch in chapters) {
                             val frac = (ch.startSeconds / durationSec).toFloat()
                             if (frac in 0.02f..0.98f) {
                                 val x = size.width * frac
-                                drawLine(Color(0xEE0B0F19), Offset(x, cy - 4.5.dp.toPx()), Offset(x, cy + 4.5.dp.toPx()), strokeWidth = 2.dp.toPx())
+                                drawLine(
+                                    color = Color(0xD80B101B),
+                                    start = Offset(x, trackTop + 1.5.dp.toPx()),
+                                    end = Offset(x, trackTop + trackH - 1.5.dp.toPx()),
+                                    strokeWidth = 2.dp.toPx(),
+                                )
                             }
                         }
                     }
-                    // Bookmark dots
-                    for (bm in bookmarks) {
-                        val frac = ((bm.timestampMs / 1000.0) / safeDuration).toFloat()
-                        if (frac in 0.01f..0.99f) {
-                            drawCircle(Color(0xFFA855F7), radius = 3.dp.toPx(), center = Offset(size.width * frac, cy))
-                        }
-                    }
-                    // Crisp thumb
-                    drawCircle(Color.White, radius = if (isUserSeeking) 8.5.dp.toPx() else 6.5.dp.toPx(), center = Offset(thumbX, cy))
-                    drawCircle(primaryColor, radius = if (isUserSeeking) 5.dp.toPx() else 3.5.dp.toPx(), center = Offset(thumbX, cy))
+
+                    // Glowing vertical pill scrub indicator (4dp × 24dp cyan bar with soft outer glow)
+                    val indicatorW = 4.5.dp.toPx()
+                    val indicatorH = 24.dp.toPx()
+                    val indicatorX = fillW.coerceIn(indicatorW / 2f, size.width - indicatorW / 2f)
+                    val indicatorTop = (size.height - indicatorH) / 2f
+                    // Soft cyan glow halo
+                    drawRoundRect(
+                        color = primaryColor.copy(alpha = if (isUserSeeking) 0.45f else 0.28f),
+                        topLeft = Offset(indicatorX - indicatorW * 1.1f, indicatorTop - 2.dp.toPx()),
+                        size = Size(indicatorW * 2.2f, indicatorH + 4.dp.toPx()),
+                        cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+                    )
+                    // Crisp vertical bar indicator
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(indicatorX - indicatorW / 2f, indicatorTop),
+                        size = Size(indicatorW, indicatorH),
+                        cornerRadius = CornerRadius(indicatorW / 2f, indicatorW / 2f),
+                    )
                 }
             }
-            Text(Formatters.formatDurationSeconds(durationSec), style = MaterialTheme.typography.labelMedium.copy(color = Color(0xC0FFFFFF), fontFeatureSettings = "tnum"))
+            Text(
+                Formatters.formatDurationSeconds(durationSec),
+                style = MaterialTheme.typography.labelMedium.copy(color = Color(0xC8FFFFFF), fontSize = 12.sp, fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }
@@ -535,7 +629,7 @@ private fun CenterCircleButton(icon: ImageVector, desc: String, size: Int, iconS
         modifier = Modifier
             .size(size.dp)
             .clip(CircleShape)
-            .background(Color(0xB80B0F19))
+            .background(Color(0xB80B101B))
             .border(if (primary) 2.dp else 1.dp, if (primary) accent.copy(alpha = 0.85f) else FrostedPillBorder, CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -547,11 +641,11 @@ private fun CenterCircleButton(icon: ImageVector, desc: String, size: Int, iconS
 @Composable
 private fun ActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
     Column(
-        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
+        modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Icon(icon, label, tint = Color.White, modifier = Modifier.size(19.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall.copy(color = Color(0xE8FFFFFF), fontSize = 9.5.sp), maxLines = 1)
+        Text(label, style = MaterialTheme.typography.labelSmall.copy(color = Color(0xECFFFFFF), fontSize = 9.5.sp), maxLines = 1, softWrap = false)
     }
 }

@@ -20,6 +20,7 @@ import com.aether.player.core.model.ChapterInfo
 import com.aether.player.core.model.CustomEqPreset
 import com.aether.player.core.model.DefaultOrientation
 import com.aether.player.core.model.DiscoveredSubtitle
+import com.aether.player.core.model.OnlineSubtitleResult
 import com.aether.player.core.model.OrientationDecision
 import com.aether.player.core.model.ScreenLockMode
 import com.aether.player.core.model.TrackInfo
@@ -32,6 +33,7 @@ import com.aether.player.core.util.SeriesParser
 import com.aether.player.core.util.SubtitleDiscovery
 import com.aether.player.core.util.TitleCleaner
 import com.aether.player.data.local.BookmarkEntity
+import com.aether.player.data.subtitles.OnlineSubtitleService
 import dev.jdtech.mpv.MPVLib
 import dev.jdtech.mpv.MpvPlayerEvent
 import kotlinx.coroutines.Dispatchers
@@ -87,6 +89,14 @@ data class PlayerUiState(
     val subtitleTracks: List<TrackInfo> = emptyList(),
     val discoveredSubtitles: List<DiscoveredSubtitle> = emptyList(),
     val secondarySubTrackId: Int? = null,
+    val onlineSubQuery: String = "",
+    val onlineSubSeason: String = "",
+    val onlineSubEpisode: String = "",
+    val onlineSubHash: String = "",
+    val onlineSubResults: List<OnlineSubtitleResult> = emptyList(),
+    val onlineSubSearching: Boolean = false,
+    val onlineSubError: String? = null,
+    val onlineSubDownloadingId: String? = null,
     val chapters: List<ChapterInfo> = emptyList(),
     val currentChapterIndex: Int = -1,
     val bookmarks: List<BookmarkItem> = emptyList(),
@@ -167,6 +177,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var watchdogJob: Job? = null
     private var governorJob: Job? = null
     private var bookmarksJob: Job? = null
+    private var periodicSaveJob: Job? = null
     private var observersStarted = false
     private var loadedKey: String? = null
     private var loadedFolderName: String = ""
@@ -179,6 +190,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var pendingRestoreAudioId: Int? = null
     private var pendingRestoreSubId: Int? = null
     private var pendingRestoreSecondarySubId: Int? = null
+    private var pendingRestoreExternalSubPath: String? = null
     private var pendingRestoreAudioDelayMs: Long = 0L
     private var pendingRestoreSubDelayMs: Long = 0L
     private var pendingRestoreSpeed: Double = 1.0
@@ -187,6 +199,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         btMonitor.start()
+        periodicSaveJob = viewModelScope.launch {
+            while (isActive) {
+                delay(5_000L)
+                if (!_uiState.value.isPaused && _uiState.value.mediaKey.isNotBlank() && engine.isReady) {
+                    persistPlaybackState()
+                }
+            }
+        }
         viewModelScope.launch {
             prefs.settings.collect { settings ->
                 _uiState.update {
@@ -270,14 +290,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 else -> if (audioOnly) rawName.substringBeforeLast('.') else TitleCleaner.cleanTitle(rawName)
             }
 
-            // Smart Local Auto-Subtitle Discovery on Dispatchers.IO
-            val discoveredSubs = if (!audioOnly && !isVault && !videoItem?.filePath.isNullOrBlank()) {
-                withContext(Dispatchers.IO) { SubtitleDiscovery.discoverForVideo(videoItem!!.filePath) }
-            } else emptyList()
+            // Smart Local Auto-Subtitle Discovery + Online Sub metadata prep on Dispatchers.IO
+            val (discoveredSubs, parsedEp, osHash) = if (!audioOnly && !isVault && !videoItem?.filePath.isNullOrBlank()) {
+                withContext(Dispatchers.IO) {
+                    val subs = SubtitleDiscovery.discoverForVideo(videoItem!!.filePath)
+                    val ep = SeriesParser.parseEpisodeInfo(videoItem)
+                    val hash = OnlineSubtitleService.computeOpenSubtitlesHash(videoItem.filePath).orEmpty()
+                    Triple(subs, ep, hash)
+                }
+            } else Triple(emptyList(), null, "")
 
             pendingRestoreAudioId = savedState?.audioTrackId
             pendingRestoreSubId = savedState?.subTrackId
             pendingRestoreSecondarySubId = savedState?.secondarySubTrackId
+            pendingRestoreExternalSubPath = savedState?.externalSubPath?.takeIf { it.isNotBlank() && File(it).isFile }
             pendingRestoreAudioDelayMs = savedState?.audioDelayMs ?: 0L
             pendingRestoreSubDelayMs = savedState?.subDelayMs ?: 0L
             pendingRestoreSpeed = savedState?.speed ?: 1.0
@@ -314,6 +340,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     durationSec = (videoItem?.durationMs ?: 0L) / 1000.0,
                     aspectMode = savedAspect,
                     discoveredSubtitles = discoveredSubs,
+                    onlineSubQuery = parsedEp?.seriesName ?: displayTitle,
+                    onlineSubSeason = parsedEp?.season?.toString().orEmpty(),
+                    onlineSubEpisode = parsedEp?.episode?.toString().orEmpty(),
+                    onlineSubHash = osHash,
+                    onlineSubResults = emptyList(),
+                    onlineSubError = null,
                     audioDelayMs = pendingRestoreAudioDelayMs,
                     subDelayMs = pendingRestoreSubDelayMs,
                     speed = pendingRestoreSpeed,
@@ -332,7 +364,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
             engine.resetVideoTrackAuto()
             engine.ensureAudioFocus(audioOnly)
-            engine.setSubMarginY(118)
+            engine.setSubMarginY(150)
             engine.loadFile(
                 sourceUriOrPath = videoItem?.contentUri ?: uri,
                 filePathHint = videoItem?.filePath,
@@ -529,6 +561,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                                 engine.setSecondarySubTrack(it)
                                 _uiState.update { s -> s.copy(secondarySubTrackId = it) }
                             }
+                            pendingRestoreExternalSubPath?.let { path ->
+                                pendingRestoreExternalSubPath = null
+                                engine.addExternalSubtitle(path)
+                            }
                             if (pendingRestoreAudioDelayMs != 0L) engine.setAudioDelayMs(pendingRestoreAudioDelayMs)
                             if (pendingRestoreSubDelayMs != 0L) engine.setSubDelayMs(pendingRestoreSubDelayMs)
                             if (pendingRestoreSpeed != 1.0) engine.setSpeed(pendingRestoreSpeed)
@@ -541,7 +577,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                                 _uiState.update { s -> s.copy(audioDelayMs = profile.delayMs) }
                             }
                         val s = _uiState.value.settings
-                        engine.applySubtitleStyle(s.subFontSize, s.subBorderSize, s.subPos, s.subCharset)
+                        engine.applySubtitleStyle(s.subFontSize, s.subBorderSize, s.subPos, s.subCharset, s.subFontColorHex, s.subBackgroundEnabled)
                         if (!_uiState.value.isAudioOnly) {
                             tryInstantFirstFrameOrientation()
                             val eff = aiGovernor.resolveEffectivePreset(s.upscalePreset, _uiState.value.videoWidth, _uiState.value.videoHeight)
@@ -957,7 +993,98 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun addExternalSubtitle(uriString: String) { viewModelScope.launch { engine.addExternalSubtitle(uriString); showToast("External subtitle loaded") } }
+    fun addExternalSubtitle(uriString: String) {
+        viewModelScope.launch {
+            engine.addExternalSubtitle(uriString)
+            val key = _uiState.value.mediaKey
+            if (key.isNotBlank() && File(uriString).isFile) {
+                repo.saveExternalSubPath(key, uriString)
+            }
+            showToast("External subtitle loaded")
+        }
+    }
+
+    fun updateSubtitleStyle(
+        fontSize: Int = _uiState.value.settings.subFontSize,
+        pos: Int = _uiState.value.settings.subPos,
+        borderSize: Float = _uiState.value.settings.subBorderSize,
+        colorHex: String = _uiState.value.settings.subFontColorHex,
+        backgroundEnabled: Boolean = _uiState.value.settings.subBackgroundEnabled,
+    ) {
+        val charset = _uiState.value.settings.subCharset
+        viewModelScope.launch {
+            prefs.setSubFontSize(fontSize)
+            prefs.setSubPos(pos)
+            prefs.setSubBorderSize(borderSize)
+            prefs.setSubFontColorHex(colorHex)
+            prefs.setSubBackgroundEnabled(backgroundEnabled)
+            engine.applySubtitleStyle(fontSize, borderSize, pos, charset, colorHex, backgroundEnabled)
+        }
+    }
+
+    fun setPreferredSubLanguage(lang: String) {
+        viewModelScope.launch { prefs.setPreferredSubLanguage(lang) }
+    }
+
+    fun searchOnlineSubtitles(query: String, season: String, episode: String, language: String) {
+        _uiState.update {
+            it.copy(
+                onlineSubQuery = query,
+                onlineSubSeason = season,
+                onlineSubEpisode = episode,
+                onlineSubSearching = true,
+                onlineSubError = null,
+            )
+        }
+        viewModelScope.launch {
+            val s = _uiState.value.settings
+            val res = OnlineSubtitleService.search(
+                query = query.trim(),
+                language = language,
+                season = season.toIntOrNull(),
+                episode = episode.toIntOrNull(),
+                movieHash = _uiState.value.onlineSubHash.takeIf { it.isNotBlank() },
+                openSubApiKey = s.openSubtitlesApiKey,
+                subDlApiKey = s.subDlApiKey,
+            )
+            res.onSuccess { list ->
+                _uiState.update {
+                    it.copy(
+                        onlineSubResults = list,
+                        onlineSubSearching = false,
+                        onlineSubError = if (list.isEmpty()) "No subtitles found for \"$query\" ($language)." else null,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(onlineSubSearching = false, onlineSubError = err.message ?: "Search failed")
+                }
+            }
+        }
+    }
+
+    fun downloadAndApplyOnlineSubtitle(result: OnlineSubtitleResult) {
+        val key = _uiState.value.mediaKey
+        if (key.isBlank()) return
+        _uiState.update { it.copy(onlineSubDownloadingId = result.id) }
+        viewModelScope.launch {
+            val res = OnlineSubtitleService.downloadAndExtract(
+                context = app,
+                mediaKey = key,
+                result = result,
+                openSubApiKey = _uiState.value.settings.openSubtitlesApiKey,
+            )
+            res.onSuccess { file ->
+                engine.addExternalSubtitle(file.absolutePath)
+                repo.saveExternalSubPath(key, file.absolutePath)
+                _uiState.update { it.copy(onlineSubDownloadingId = null) }
+                showToast("Loaded: ${file.name}")
+            }.onFailure { err ->
+                _uiState.update { it.copy(onlineSubDownloadingId = null, onlineSubError = err.message) }
+                showToast("Download failed: ${err.message}")
+            }
+        }
+    }
     fun updateAudioEq(eq: AudioEqState) { _uiState.update { it.copy(audioEq = eq) }; viewModelScope.launch { engine.setAudioEqState(eq) } }
     fun updateVideoEq(eq: VideoEqState) { _uiState.update { it.copy(videoEq = eq) }; viewModelScope.launch { engine.applyVideoEq(eq) } }
 
@@ -1073,7 +1200,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 activeSheet = null,
             )
         }
-        engine.setSubMarginY(if (mode == ScreenLockMode.NONE) 118 else 28)
+        engine.setSubMarginY(if (mode == ScreenLockMode.NONE) 150 else 28)
         if (mode != ScreenLockMode.NONE) showToast(if (mode == ScreenLockMode.KIDS) "Kids Lock enabled" else "Screen locked")
     }
 
@@ -1152,6 +1279,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         watchdogJob?.cancel()
         governorJob?.cancel()
         bookmarksJob?.cancel()
+        periodicSaveJob?.cancel()
         toastJob?.cancel()
         persistPlaybackState()
         // Never destroy the service-owned engine while background play is armed or running!

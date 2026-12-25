@@ -188,6 +188,15 @@ class AetherPlaybackService : MediaSessionService() {
                 AudioQueueManager.playNext(this)
                 updateNotificationIfForeground()
             }
+            ACTION_PAUSE_DETACH -> {
+                idleStopJob?.cancel()
+                releaseWakeLock()
+                if (isForegroundPosted) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    isForegroundPosted = false
+                }
+                stopSelf()
+            }
             ACTION_STOP_SERVICE -> stopAndRelease()
         }
         return super.onStartCommand(intent, flags, startId)
@@ -486,6 +495,7 @@ class AetherPlaybackService : MediaSessionService() {
         const val ACTION_FORWARD_10 = "com.aether.player.action.FORWARD_10"
         const val ACTION_PREV = "com.aether.player.action.PREV"
         const val ACTION_NEXT = "com.aether.player.action.NEXT"
+        const val ACTION_PAUSE_DETACH = "com.aether.player.action.PAUSE_DETACH"
         const val ACTION_STOP_SERVICE = "com.aether.player.action.STOP_SERVICE"
 
         fun startBackgroundPlay(context: Context) {
@@ -503,6 +513,14 @@ class AetherPlaybackService : MediaSessionService() {
             } catch (_: Exception) {
                 // Gracefully avoid ForegroundServiceStartNotAllowedException on Android 12–17
             }
+        }
+
+        /** Stops notification only without destroying the live `MpvPlayerEngine` (safe for screen lock!). */
+        fun pauseNotificationOnly(context: Context) {
+            val intent = Intent(context, AetherPlaybackService::class.java).apply {
+                action = ACTION_PAUSE_DETACH
+            }
+            runCatching { context.startService(intent) }
         }
 
         fun stop(context: Context) {

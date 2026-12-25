@@ -512,6 +512,10 @@ fun PlayerScreen(
                 onLoadDiscoveredSub = { path -> viewModel.addExternalSubtitle(path) },
                 onSubDelayChange = viewModel::setSubDelayMs,
                 onPickExternalSub = { subPicker.launch(arrayOf("*/*")) },
+                onUpdateSubStyle = { size, pos, border, color, bg -> viewModel.updateSubtitleStyle(size, pos, border, color, bg) },
+                onSetPreferredSubLang = viewModel::setPreferredSubLanguage,
+                onSearchOnlineSubs = viewModel::searchOnlineSubtitles,
+                onDownloadOnlineSub = viewModel::downloadAndApplyOnlineSubtitle,
                 onSelectUpscalePreset = viewModel::setUpscalePreset,
                 onToggleCompareBypass = viewModel::toggleCompareBypass,
                 onToggleDeband = viewModel::toggleDeband,
@@ -536,7 +540,7 @@ fun PlayerScreen(
             )
         }
 
-        // --- LEFT-SIDE Floating Vertical Brightness Capsule Slider (NEVER overlaps center!) ---
+        // --- LEFT-SIDE Vertical Brightness Capsule (fills BOTTOM UPWARD + crisp label/percentage) ---
         AnimatedVisibility(
             visible = showBrightnessBar && !isInPipMode,
             enter = fadeIn(),
@@ -545,6 +549,7 @@ fun PlayerScreen(
         ) {
             val pct = (((brightnessLevel + 0.45f) / 1.45f) * 100).toInt().coerceIn(0, 100)
             VerticalCapsuleSlider(
+                label = "Bright",
                 fraction = pct / 100f,
                 percentText = "$pct%",
                 fillColor = MaterialTheme.colorScheme.primary,
@@ -552,7 +557,7 @@ fun PlayerScreen(
             )
         }
 
-        // --- RIGHT-SIDE Floating Vertical Volume / Boost Capsule Slider (Cyan 0-100%, Amber 101-200%!) ---
+        // --- RIGHT-SIDE Vertical Volume / Boost Capsule (fills BOTTOM UPWARD: Cyan 0-100%, Amber 101-200%) ---
         AnimatedVisibility(
             visible = showVolumeBar && !isInPipMode,
             enter = fadeIn(),
@@ -563,6 +568,7 @@ fun PlayerScreen(
             val barColor = if (isBoost) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary
             val icon = if (volumeDisplayPercent == 0) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp
             VerticalCapsuleSlider(
+                label = if (isBoost) "Boost" else "Volume",
                 fraction = (volumeDisplayPercent / 200f).coerceIn(0f, 1f),
                 percentText = "$volumeDisplayPercent%",
                 fillColor = barColor,
@@ -572,7 +578,7 @@ fun PlayerScreen(
 
         // Center pill strictly for horizontal scrubbing / pinch zoom readouts
         scrubHudText?.let { readout ->
-            Box(modifier = Modifier.fillMaxSize().padding(bottom = 128.dp), contentAlignment = Alignment.BottomCenter) {
+            Box(modifier = Modifier.fillMaxSize().padding(bottom = 148.dp), contentAlignment = Alignment.BottomCenter) {
                 GlassPill {
                     Text(readout, style = MaterialTheme.typography.titleMedium.copy(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp), modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
                 }
@@ -589,6 +595,7 @@ fun PlayerScreen(
 
 @Composable
 private fun VerticalCapsuleSlider(
+    label: String,
     fraction: Float,
     percentText: String,
     fillColor: Color,
@@ -596,23 +603,29 @@ private fun VerticalCapsuleSlider(
 ) {
     Column(
         modifier = Modifier
-            .width(48.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(Color(0xCC0B0F19))
-            .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(24.dp))
-            .padding(vertical = 12.dp),
+            .width(62.dp)
+            .clip(RoundedCornerShape(26.dp))
+            .background(Color(0xD80B101B))
+            .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(26.dp))
+            .padding(vertical = 12.dp, horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(icon, null, tint = fillColor, modifier = Modifier.size(20.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(color = Color.White.copy(alpha = 0.85f), fontSize = 10.sp, fontWeight = FontWeight.Medium),
+            maxLines = 1,
+            softWrap = false,
+        )
         Box(
             modifier = Modifier
-                .width(6.dp)
-                .height(110.dp)
+                .width(10.dp)
+                .height(126.dp)
                 .clip(RoundedCornerShape(50))
                 .background(Color(0x33FFFFFF)),
             contentAlignment = Alignment.BottomCenter,
         ) {
+            // Fills cleanly upward from the bottom edge
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -621,6 +634,12 @@ private fun VerticalCapsuleSlider(
                     .background(fillColor),
             )
         }
-        Text(percentText, style = MaterialTheme.typography.labelSmall.copy(color = fillColor, fontSize = 10.sp, fontWeight = FontWeight.Bold))
+        Text(
+            text = percentText,
+            style = MaterialTheme.typography.labelMedium.copy(color = fillColor, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+            maxLines = 1,
+            softWrap = false,
+        )
+        Icon(icon, null, tint = fillColor, modifier = Modifier.size(18.dp))
     }
 }

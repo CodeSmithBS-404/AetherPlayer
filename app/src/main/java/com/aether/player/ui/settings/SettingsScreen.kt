@@ -343,6 +343,9 @@ fun SettingsScreen(
                     SettingsSwitch("Intro / Outro Skip Chip", "Auto-detect OP/ED/Intro MKV chapters", settings.autoSkipIntroHint) {
                         scope.launch { prefs.setAutoSkipIntroHint(it) }
                     }
+                    SettingsSwitch("Auto-Resume After Screen Unlock", "Resumes seamlessly when unlocking the screen if it was playing", settings.autoResumeAfterUnlock) {
+                        scope.launch { prefs.setAutoResumeAfterUnlock(it) }
+                    }
                     SettingsSwitch("Ambient Mode (Edge Glow)", "Optional subtle glow behind letterboxed video (off for OLED black)", settings.ambientModeEnabled) {
                         scope.launch { prefs.setAmbientModeEnabled(it) }
                     }
@@ -511,6 +514,63 @@ fun SettingsScreen(
                                 label = { Text(cs) },
                             )
                         }
+                    }
+                    HorizontalDivider(color = OledBorder)
+                    Text("Online Subtitle Providers", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Text("Optional free API keys enable 1-tap in-player online subtitle downloads.", style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp))
+                    var osKeyInput by remember(settings.openSubtitlesApiKey) { mutableStateOf(settings.openSubtitlesApiKey) }
+                    var subDlKeyInput by remember(settings.subDlApiKey) { mutableStateOf(settings.subDlApiKey) }
+                    var keyStatus by remember { mutableStateOf<String?>(null) }
+
+                    androidx.compose.material3.OutlinedTextField(
+                        value = osKeyInput,
+                        onValueChange = { osKeyInput = it },
+                        label = { Text("OpenSubtitles API Key") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { scope.launch { prefs.setOpenSubtitlesApiKey(osKeyInput); keyStatus = "OpenSubtitles key saved" } }) { Text("Save") }
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                keyStatus = "Testing OpenSubtitles…"
+                                com.aether.player.data.subtitles.OnlineSubtitleService.testOpenSubtitlesKey(osKeyInput)
+                                    .onSuccess { keyStatus = it }
+                                    .onFailure { keyStatus = "OpenSubtitles test failed: ${it.message}" }
+                            }
+                        }) { Text("Test Key") }
+                        TextButton(onClick = {
+                            runCatching {
+                                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://www.opensubtitles.com/en/consumers")))
+                            }
+                        }) { Text("Get Free") }
+                    }
+
+                    androidx.compose.material3.OutlinedTextField(
+                        value = subDlKeyInput,
+                        onValueChange = { subDlKeyInput = it },
+                        label = { Text("SubDL API Key") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { scope.launch { prefs.setSubDlApiKey(subDlKeyInput); keyStatus = "SubDL key saved" } }) { Text("Save") }
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                keyStatus = "Testing SubDL…"
+                                com.aether.player.data.subtitles.OnlineSubtitleService.testSubDlKey(subDlKeyInput)
+                                    .onSuccess { keyStatus = it }
+                                    .onFailure { keyStatus = "SubDL test failed: ${it.message}" }
+                            }
+                        }) { Text("Test Key") }
+                        TextButton(onClick = {
+                            runCatching {
+                                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://subdl.com/panel/api")))
+                            }
+                        }) { Text("Get Free") }
+                    }
+                    keyStatus?.let { status ->
+                        Text(status, style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary))
                     }
                 }
             }
