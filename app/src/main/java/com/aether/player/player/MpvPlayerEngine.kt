@@ -481,6 +481,41 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     fun isInChapterSkipGrace(graceMs: Long = 3000L): Boolean =
         lastChapterSkipAtMs > 0L && (SystemClock.elapsedRealtime() - lastChapterSkipAtMs) < graceMs
 
+    /** Non-looping forward chapter skip; returns true if a jump was issued. */
+    fun skipToNextChapter(currentChapterIndex: Int, chapterCount: Int, targetStartSec: Double? = null): Boolean {
+        if (chapterCount <= 1 || currentChapterIndex >= chapterCount - 1) return false
+        markChapterSkip()
+        if (targetStartSec != null) {
+            seekExactNow(targetStartSec)
+        } else {
+            withLiveEngine { it.command(arrayOf("add", "chapter", "1")) }
+        }
+        return true
+    }
+
+    /** Non-looping backward chapter skip (restarts at 0.0 if on chapter 0 past 3.0s). */
+    fun skipToPreviousChapter(
+        currentChapterIndex: Int,
+        currentPositionSec: Double = cachedPositionSec,
+        targetStartSec: Double? = null,
+    ): Boolean {
+        if (currentChapterIndex <= 0) {
+            if (currentPositionSec > 3.0) {
+                markChapterSkip()
+                seekExactNow(0.0)
+                return true
+            }
+            return false
+        }
+        markChapterSkip()
+        if (targetStartSec != null) {
+            seekExactNow(targetStartSec)
+        } else {
+            withLiveEngine { it.command(arrayOf("add", "chapter", "-1")) }
+        }
+        return true
+    }
+
     /** Logs `hwdec-current` once per loaded file under tag `AetherPlaybackEngine`. */
     fun logHwdecCurrentOnFileLoaded() {
         if (hwdecLoggedForCurrentMedia) return

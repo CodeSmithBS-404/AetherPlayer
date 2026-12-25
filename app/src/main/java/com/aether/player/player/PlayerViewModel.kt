@@ -1286,11 +1286,86 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun skipChapterBy(delta: Int) {
+        if (delta < 0) skipToPreviousChapter()
+        else if (delta > 0) skipToNextChapter()
+    }
+
+    /** Non-looping jump to the next chapter; shows a brief toast when already on the last chapter. */
+    fun skipToNextChapter() {
         val list = _uiState.value.chapters
         if (list.isEmpty()) return
         val cur = _uiState.value.currentChapterIndex.coerceAtLeast(0)
-        val targetIdx = (cur + delta).coerceIn(0, list.lastIndex)
-        jumpToChapter(list[targetIdx])
+        if (cur < list.lastIndex) {
+            val target = list[cur + 1]
+            val safe = target.startSeconds.coerceIn(0.0, _uiState.value.durationSec.coerceAtLeast(target.startSeconds))
+            lastChapterSkipElapsedMs = android.os.SystemClock.elapsedRealtime()
+            seekLockUntilMs = 0L
+            isUserDraggingSeekBar = false
+            _positionSec.value = safe
+            _uiState.update {
+                it.copy(
+                    currentChapterIndex = target.index,
+                    currentPositionSec = safe,
+                    seekJumpSeq = it.seekJumpSeq + 1L,
+                )
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                engine.skipToNextChapter(currentChapterIndex = cur, chapterCount = list.size, targetStartSec = safe)
+            }
+            showToast(target.title)
+            scheduleAutoHide()
+        } else {
+            showToast("No more chapters")
+        }
+    }
+
+    /** Non-looping jump to the previous chapter (restarts chapter 1 at 0.0 when pos > 3.0s). */
+    fun skipToPreviousChapter() {
+        val list = _uiState.value.chapters
+        if (list.isEmpty()) return
+        val cur = _uiState.value.currentChapterIndex.coerceAtLeast(0)
+        if (cur > 0) {
+            val target = list[cur - 1]
+            val safe = target.startSeconds.coerceIn(0.0, _uiState.value.durationSec.coerceAtLeast(target.startSeconds))
+            lastChapterSkipElapsedMs = android.os.SystemClock.elapsedRealtime()
+            seekLockUntilMs = 0L
+            isUserDraggingSeekBar = false
+            _positionSec.value = safe
+            _uiState.update {
+                it.copy(
+                    currentChapterIndex = target.index,
+                    currentPositionSec = safe,
+                    seekJumpSeq = it.seekJumpSeq + 1L,
+                )
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                engine.skipToPreviousChapter(currentChapterIndex = cur, targetStartSec = safe)
+            }
+            showToast(target.title)
+            scheduleAutoHide()
+        } else {
+            val pos = _positionSec.value.coerceAtLeast(_uiState.value.currentPositionSec)
+            if (pos > 3.0) {
+                lastChapterSkipElapsedMs = android.os.SystemClock.elapsedRealtime()
+                seekLockUntilMs = 0L
+                isUserDraggingSeekBar = false
+                _positionSec.value = 0.0
+                _uiState.update {
+                    it.copy(
+                        currentChapterIndex = list.first().index,
+                        currentPositionSec = 0.0,
+                        seekJumpSeq = it.seekJumpSeq + 1L,
+                    )
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    engine.skipToPreviousChapter(currentChapterIndex = 0, currentPositionSec = pos)
+                }
+                showToast(list.first().title)
+                scheduleAutoHide()
+            } else {
+                showToast("First chapter")
+            }
+        }
     }
 
     fun jumpToChapter(chapter: ChapterInfo) {
@@ -1777,7 +1852,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         toastJob?.cancel()
         _uiState.update { it.copy(toastMessage = message) }
         toastJob = viewModelScope.launch {
-            delay(2000L)
+            delay(1500L)
             if (_uiState.value.toastMessage == message) _uiState.update { it.copy(toastMessage = null) }
         }
     }

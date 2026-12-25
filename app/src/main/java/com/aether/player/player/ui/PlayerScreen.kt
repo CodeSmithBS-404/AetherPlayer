@@ -570,8 +570,8 @@ fun PlayerScreen(
                 onSeekTo = viewModel::seekTo,
                 onSeekFast = viewModel::seekFastKeyframe,
                 onSeekBy = viewModel::seekBy,
-                onPrevChapter = { viewModel.skipChapterBy(-1) },
-                onNextChapter = { viewModel.skipChapterBy(1) },
+                onPrevChapter = viewModel::skipToPreviousChapter,
+                onNextChapter = viewModel::skipToNextChapter,
                 onPrevVideo = { viewModel.playAdjacentVideo(-1) },
                 onNextVideo = { viewModel.playAdjacentVideo(1) },
                 onEnterBackgroundPlay = {

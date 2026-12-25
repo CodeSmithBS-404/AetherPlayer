@@ -282,35 +282,39 @@ fun PlayerHud(
                     ),
             )
 
-            // --- CENTER TRANSPORT CONTROLS: Strictly centered on the full screen with clear breathing room ---
-            Row(
-                modifier = Modifier.align(Alignment.Center),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
+            // --- CENTER TRANSPORT CONTROLS: Dedicated full-screen center Box so mathematically centered ---
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
             ) {
-                CenterCircleButton(Icons.Rounded.SkipPrevious, "Previous Video", 46, 22, primary = false) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onPrevVideo()
-                }
-                CenterCircleButton(Icons.Rounded.Replay10, "Back", 54, 26, primary = false) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onSeekBy(-state.settings.doubleTapSeekSec.toDouble())
-                }
-                CenterCircleButton(
-                    icon = if (state.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                    desc = if (state.isPaused) "Play" else "Pause",
-                    size = 72,
-                    iconSize = 38,
-                    primary = true,
-                    onClick = onTogglePlayPause,
-                )
-                CenterCircleButton(Icons.Rounded.Forward10, "Forward", 54, 26, primary = false) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onSeekBy(state.settings.doubleTapSeekSec.toDouble())
-                }
-                CenterCircleButton(Icons.Rounded.SkipNext, "Next Video", 46, 22, primary = false) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onNextVideo()
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    CenterCircleButton(Icons.Rounded.SkipPrevious, "Previous Video", 46, 22, primary = false) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onPrevVideo()
+                    }
+                    CenterCircleButton(Icons.Rounded.Replay10, "Back", 54, 26, primary = false) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSeekBy(-state.settings.doubleTapSeekSec.toDouble())
+                    }
+                    CenterCircleButton(
+                        icon = if (state.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        desc = if (state.isPaused) "Play" else "Pause",
+                        size = 72,
+                        iconSize = 38,
+                        primary = true,
+                        onClick = onTogglePlayPause,
+                    )
+                    CenterCircleButton(Icons.Rounded.Forward10, "Forward", 54, 26, primary = false) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSeekBy(state.settings.doubleTapSeekSec.toDouble())
+                    }
+                    CenterCircleButton(Icons.Rounded.SkipNext, "Next Video", 46, 22, primary = false) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onNextVideo()
+                    }
                 }
             }
 
@@ -478,6 +482,9 @@ fun PlayerHud(
                                     modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    val currentChapterPos = state.currentChapterIndex.coerceAtLeast(0)
+                                    val isAtFirstChapterStart = currentChapterPos <= 0 && state.currentPositionSec <= 3.0
+                                    val isAtLastChapter = currentChapterPos >= state.chapters.lastIndex
                                     if (state.chapters.size > 1) {
                                         Box(
                                             modifier = Modifier
@@ -489,11 +496,16 @@ fun PlayerHud(
                                                 },
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            Icon(Icons.Rounded.SkipPrevious, "Previous Chapter", tint = Color.White, modifier = Modifier.size(20.dp))
+                                            Icon(
+                                                Icons.Rounded.SkipPrevious,
+                                                "Previous Chapter",
+                                                tint = Color.White.copy(alpha = if (isAtFirstChapterStart) 0.35f else 1f),
+                                                modifier = Modifier.size(20.dp),
+                                            )
                                         }
                                         Box(modifier = Modifier.width(1.dp).height(20.dp).background(Color(0x28FFFFFF)))
                                     }
-                                    val chapterNumber = (state.currentChapterIndex.coerceAtLeast(0)) + 1
+                                    val chapterNumber = currentChapterPos + 1
                                     Box(
                                         modifier = Modifier
                                             .defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
@@ -526,7 +538,12 @@ fun PlayerHud(
                                                 },
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            Icon(Icons.Rounded.SkipNext, "Next Chapter", tint = Color.White, modifier = Modifier.size(20.dp))
+                                            Icon(
+                                                Icons.Rounded.SkipNext,
+                                                "Next Chapter",
+                                                tint = Color.White.copy(alpha = if (isAtLastChapter) 0.35f else 1f),
+                                                modifier = Modifier.size(20.dp),
+                                            )
                                         }
                                     }
                                 }
@@ -554,10 +571,31 @@ fun PlayerHud(
         }
     }
 
-    AnimatedVisibility(visible = state.toastMessage != null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout)).padding(top = 74.dp), contentAlignment = Alignment.TopCenter) {
+    // Transient chapter/status feedback pill positioned cleanly just below the top bar
+    AnimatedVisibility(
+        visible = state.toastMessage != null,
+        enter = fadeIn(tween(200)),
+        exit = fadeOut(tween(200)),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout))
+                .padding(top = 66.dp),
+            contentAlignment = Alignment.TopCenter,
+        ) {
             state.toastMessage?.let { msg ->
-                GlassPill { Text(msg, color = Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)) }
+                GlassPill {
+                    Text(
+                        msg,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
+                }
             }
         }
     }
@@ -818,12 +856,16 @@ private fun CenterCircleButton(icon: ImageVector, desc: String, size: Int, iconS
         modifier = Modifier
             .size(size.dp)
             .clip(CircleShape)
-            .background(Color(0xB80B101B))
-            .border(if (primary) 2.dp else 1.dp, if (primary) accent.copy(alpha = 0.85f) else FrostedPillBorder, CircleShape)
+            .background(Color.Black.copy(alpha = 0.32f))
+            .border(
+                if (primary) 2.dp else 1.dp,
+                if (primary) accent.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.14f),
+                CircleShape,
+            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, desc, tint = Color.White, modifier = Modifier.size(iconSize.dp))
+        Icon(icon, desc, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(iconSize.dp))
     }
 }
 

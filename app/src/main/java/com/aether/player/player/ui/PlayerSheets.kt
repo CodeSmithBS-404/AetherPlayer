@@ -1016,11 +1016,12 @@ fun ChapterAndBookmarksSheet(
                 FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("Bookmarks (${bookmarks.size})") })
                 Spacer(Modifier.weight(1f))
                 if (tab == 0 && chapters.size > 1) {
+                    val curChPos = currentChapterIndex.coerceAtLeast(0)
                     IconButton(onClick = onPrevChapter, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.SkipPrevious, "Previous Chapter", tint = Color.White)
+                        Icon(Icons.Rounded.SkipPrevious, "Previous Chapter", tint = Color.White.copy(alpha = if (curChPos <= 0) 0.35f else 1f))
                     }
                     IconButton(onClick = onNextChapter, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.SkipNext, "Next Chapter", tint = Color.White)
+                        Icon(Icons.Rounded.SkipNext, "Next Chapter", tint = Color.White.copy(alpha = if (curChPos >= chapters.lastIndex) 0.35f else 1f))
                     }
                 }
                 IconButton(onClick = onAddBookmark, modifier = Modifier.size(34.dp)) {

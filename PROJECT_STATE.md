@@ -25,7 +25,7 @@
 - **Zero Main-Thread Property Polling Errors & Reliable Chapter Seek Sync:**
   - `time-pos`, `duration`, `eof-reached`, `video-params/aspect`, `video-params/rotate`, `width`, `height`, `aid`, and `sid` are observed continuously and asynchronously via `MPVLib` property flows.
   - `time-pos` is explicitly refreshed off the main thread on `MpvPlayerEvent.Seek` and `MpvPlayerEvent.PlaybackRestart`.
-  - Chapter skips (`skipChapterBy` / `jumpToChapter`) immediately update `currentPositionSec`, `currentChapterIndex`, and `seekJumpSeq` so `ThickCapsuleSeekBar` clears any stale settle lock and moves without delay.
+  - Chapter skips (`skipToPreviousChapter` / `skipToNextChapter` / `skipChapterBy` / `jumpToChapter`) use strict non-looping bounds (never wrap last↔first; restarting Chapter 1 at `0.0` when `pos > 3.0s`) and immediately update `currentPositionSec`, `currentChapterIndex`, and `seekJumpSeq` so `ThickCapsuleSeekBar` clears any stale settle lock and moves without delay.
   - `getPositionSeconds()`, `getDurationSeconds()`, `getPaused()`, `getEofReached()`, and `getVideoParamsSnapshot()` serve `@Volatile` cached values on the main thread and before `file-loaded`, and `rampVolumeToFactor`, `startRenderWatchdog`, `startAiGovernorLoop`, `logHwdecCurrentOnFileLoaded`, and `openSheet(INFO)` all run `MPVLib.getProperty*` strictly off the main thread (`Dispatchers.IO`).
 
 ---
@@ -60,7 +60,7 @@
 - **Library Bottom Padding (No Double Space):** Parent `Scaffold` applies `Modifier.padding(innerPadding)` (accounting for bottom nav bar + system nav bar); `LibraryContentPane` uses `PaddingValues(top = 8.dp, bottom = 16.dp)` and `MusicContentPane` uses `PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp)` with zero duplicate bottom spacer.
 - **120Hz Compose Smoothness:** `@Immutable` across UI models (`VideoItem`, `FolderGroup`, `SeriesGroup`, `MusicGroup`, `LibraryUiState`, `PlayerUiState`); stable `key` + `contentType` across Library, Music, Vault, Network, Queue, Chapters, Bookmarks, and Lyrics lists; zero heavy per-item `shadow()`/`blur()` in scrolling lists; pre-formatted strings on `Dispatchers.IO`.
 - **Thumbnail Caching:** Coil 25% memory cache + 100 MiB disk cache, `crossfade(false)`, `Precision.INEXACT`, stable `memoryCacheKey`/`diskCacheKey`, and `readyVersion` merged into thumbnail loaders to prevent pop-in/flicker.
-- **Player HUD:** Center transport controls anchored at full-screen `Alignment.Center`; chapter bar docked inside bottom `Column` above seek bar with `10.dp` spacing; dynamic subtitle lift (`sub-margin-y`) when HUD is visible.
+- **Player HUD:** Dedicated full-screen `Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center)` for mathematically centered translucent transport controls (`Color.Black.copy(alpha = 0.32f)` fill, `Color.White.copy(alpha = 0.14f)` border, `0.85f` icon alpha, `0.78f` cyan Play/Pause ring); transient chapter/status toast pill anchored at `Alignment.TopCenter` (`padding(top = 66.dp)`) below the top bar with `1500 ms` auto-fade (`tween(200)`); non-looping chapter navigation (`skipToPreviousChapter` / `skipToNextChapter`) with `0.35f` boundary dimming on `< Ch X >` arrows and `"First chapter"` / `"No more chapters"` feedback; chapter bar docked inside bottom `Column` above seek bar with `10.dp` spacing; dynamic subtitle lift (`sub-margin-y`) when HUD is visible.
 
 ---
 
