@@ -2,8 +2,11 @@ package com.aether.player.player.ui
 
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +36,7 @@ import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -68,6 +73,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,12 +87,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aether.player.core.model.AudioDspPreset
 import com.aether.player.core.model.AudioEqState
@@ -235,32 +245,52 @@ fun PlayerHud(
         return
     }
 
-    AnimatedVisibility(visible = state.isHudVisible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+    val haptic = LocalHapticFeedback.current
+    val slideOffsetPx = with(LocalDensity.current) { 8.dp.roundToPx() }
+
+    AnimatedVisibility(
+        visible = state.isHudVisible,
+        enter = fadeIn(tween(180)),
+        exit = fadeOut(tween(220)),
+        modifier = Modifier.fillMaxSize(),
+    ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Soft edge scrims so controls and lifted subtitles stay crisp over bright HDR scenes
-            Box(modifier = Modifier.fillMaxWidth().height(112.dp).align(Alignment.TopCenter).background(Brush.verticalGradient(listOf(Color(0xA6000000), Color.Transparent))))
+            // Soft readability scrims so white icons and text stay crisp over bright HDR / daylight scenes
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(220.dp)
+                    .height(120.dp)
+                    .align(Alignment.TopCenter)
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent))),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(200.dp)
                     .align(Alignment.BottomCenter)
                     .background(
                         Brush.verticalGradient(
                             0.0f to Color.Transparent,
-                            0.45f to Color(0x55000000),
-                            1.0f to Color(0xD0000000),
+                            0.45f to Color.Black.copy(alpha = 0.30f),
+                            1.0f to Color.Black.copy(alpha = 0.65f),
                         ),
                     ),
             )
 
-            // --- CENTER TRANSPORT CONTROLS: Strictly centered on the full screen ---
+            // --- CENTER TRANSPORT CONTROLS: Strictly centered on the full screen with clear breathing room ---
             Row(
                 modifier = Modifier.align(Alignment.Center),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                CenterCircleButton(Icons.Rounded.SkipPrevious, "Previous Video", 46, 22, primary = false, onClick = onPrevVideo)
-                CenterCircleButton(Icons.Rounded.Replay10, "Back", 54, 26, primary = false) { onSeekBy(-state.settings.doubleTapSeekSec.toDouble()) }
+                CenterCircleButton(Icons.Rounded.SkipPrevious, "Previous Video", 46, 22, primary = false) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onPrevVideo()
+                }
+                CenterCircleButton(Icons.Rounded.Replay10, "Back", 54, 26, primary = false) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSeekBy(-state.settings.doubleTapSeekSec.toDouble())
+                }
                 CenterCircleButton(
                     icon = if (state.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                     desc = if (state.isPaused) "Play" else "Pause",
@@ -269,8 +299,14 @@ fun PlayerHud(
                     primary = true,
                     onClick = onTogglePlayPause,
                 )
-                CenterCircleButton(Icons.Rounded.Forward10, "Forward", 54, 26, primary = false) { onSeekBy(state.settings.doubleTapSeekSec.toDouble()) }
-                CenterCircleButton(Icons.Rounded.SkipNext, "Next Video", 46, 22, primary = false, onClick = onNextVideo)
+                CenterCircleButton(Icons.Rounded.Forward10, "Forward", 54, 26, primary = false) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSeekBy(state.settings.doubleTapSeekSec.toDouble())
+                }
+                CenterCircleButton(Icons.Rounded.SkipNext, "Next Video", 46, 22, primary = false) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onNextVideo()
+                }
             }
 
             Box(
@@ -278,11 +314,17 @@ fun PlayerHud(
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout))
                     .navigationBarsPadding()
-                    .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
+                    .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 10.dp),
             ) {
                 // --- TOP ROW: Three Separated Frosted Pills ---
                 Row(
-                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .animateEnterExit(
+                            enter = slideInVertically(tween(180)) { -slideOffsetPx },
+                            exit = slideOutVertically(tween(220)) { -slideOffsetPx },
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -354,43 +396,17 @@ fun PlayerHud(
                     }
                 }
 
-                // --- BOTTOM DOCK: Chapter Bar + Thick Capsule Seekbar Pill + Split Bottom Action Pills ---
+                // --- BOTTOM DOCK: Thick Capsule Seekbar Pill + Balanced Bottom Action Pills ---
                 Column(
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .animateEnterExit(
+                            enter = slideInVertically(tween(180)) { slideOffsetPx },
+                            exit = slideOutVertically(tween(220)) { slideOffsetPx },
+                        ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // Chapter quick-nav row docked cleanly right above the seek bar
-                    if (state.chapters.size > 1 || state.currentChapterTitle != null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        ) {
-                            if (state.chapters.size > 1) {
-                                GlassPill(modifier = Modifier.clickable(onClick = onPrevChapter)) {
-                                    Text("‹ Prev Ch", style = MaterialTheme.typography.labelSmall.copy(color = Color.White, fontSize = 10.5.sp), modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), maxLines = 1, softWrap = false)
-                                }
-                            }
-                            state.currentChapterTitle?.let { chTitle ->
-                                GlassPill(modifier = Modifier.weight(1f, fill = false).clickable { onOpenSheet(PlayerSheet.CHAPTERS) }) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Text(chTitle, style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary, fontSize = 11.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("›", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
-                                    }
-                                }
-                            }
-                            if (state.chapters.size > 1) {
-                                GlassPill(modifier = Modifier.clickable(onClick = onNextChapter)) {
-                                    Text("Next Ch ›", style = MaterialTheme.typography.labelSmall.copy(color = Color.White, fontSize = 10.5.sp), modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), maxLines = 1, softWrap = false)
-                                }
-                            }
-                        }
-                    }
-
                     // SIGNATURE THICK-BAR FROSTED CAPSULE SEEKBAR (28dp corners, 13dp track, 4x24dp glowing cyan indicator)
                     Box(
                         modifier = Modifier
@@ -409,15 +425,17 @@ fun PlayerHud(
                         )
                     }
 
-                    // BOTTOM ACTION ROW: Left Frosted Pill + Right Frosted Pill (responsive scroll in Portrait)
+                    // BOTTOM ACTION ROW: Compact wrapContentWidth pills with balanced SpaceBetween spacing (no empty black gaps)
+                    val hasChapters = state.chapters.isNotEmpty()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(1f, fill = false)
+                                .wrapContentWidth(Alignment.Start)
                                 .clip(RoundedCornerShape(26.dp))
                                 .background(FrostedPillBg)
                                 .border(1.dp, FrostedPillBorder, RoundedCornerShape(26.dp)),
@@ -425,26 +443,97 @@ fun PlayerHud(
                             Row(
                                 modifier = Modifier
                                     .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 ActionButton(Icons.Rounded.Audiotrack, "Audio") { onOpenSheet(PlayerSheet.AUDIO) }
                                 ActionButton(Icons.Rounded.Subtitles, "Sub") { onOpenSheet(PlayerSheet.SUBTITLE) }
                                 ActionButton(Icons.Rounded.AutoAwesome, "Video") { onOpenSheet(PlayerSheet.VIDEO) }
-                                ActionButton(Icons.AutoMirrored.Rounded.List, "Ch") { onOpenSheet(PlayerSheet.CHAPTERS) }
+                                if (!hasChapters) {
+                                    ActionButton(Icons.AutoMirrored.Rounded.List, "Ch") { onOpenSheet(PlayerSheet.CHAPTERS) }
+                                }
                                 ActionButton(Icons.Rounded.Speed, state.speedLabel) { onOpenSheet(PlayerSheet.SPEED) }
                                 ActionButton(Icons.Rounded.MoreHoriz, "Tools") { onOpenSheet(PlayerSheet.TOOLS) }
                             }
                         }
 
+                        if (hasChapters) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp)
+                                    .wrapContentWidth()
+                                    .clip(RoundedCornerShape(26.dp))
+                                    .background(FrostedPillBg)
+                                    .border(1.dp, FrostedPillBorder, RoundedCornerShape(26.dp)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (state.chapters.size > 1) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onPrevChapter()
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(Icons.Rounded.SkipPrevious, "Previous Chapter", tint = Color.White, modifier = Modifier.size(20.dp))
+                                        }
+                                        Box(modifier = Modifier.width(1.dp).height(20.dp).background(Color(0x28FFFFFF)))
+                                    }
+                                    val chapterNumber = (state.currentChapterIndex.coerceAtLeast(0)) + 1
+                                    Box(
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable { onOpenSheet(PlayerSheet.CHAPTERS) }
+                                            .padding(horizontal = 10.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "Ch $chapterNumber",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                    if (state.chapters.size > 1) {
+                                        Box(modifier = Modifier.width(1.dp).height(20.dp).background(Color(0x28FFFFFF)))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onNextChapter()
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(Icons.Rounded.SkipNext, "Next Chapter", tint = Color.White, modifier = Modifier.size(20.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         Box(
                             modifier = Modifier
+                                .wrapContentWidth()
                                 .clip(RoundedCornerShape(26.dp))
                                 .background(FrostedPillBg)
                                 .border(1.dp, FrostedPillBorder, RoundedCornerShape(26.dp)),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 ActionButton(Icons.Rounded.AspectRatio, state.aspectMode.label, onCycleAspect)
@@ -509,12 +598,14 @@ private fun ThickCapsuleSeekBar(
     onSeekExact: (Double) -> Unit,
 ) {
     val livePosSec by positionFlow.collectAsStateWithLifecycle()
+    val haptic = LocalHapticFeedback.current
     val safeDuration = durationSec.coerceAtLeast(1.0)
     var isUserSeeking by remember { mutableStateOf(false) }
     var dragPreviewSec by remember { mutableFloatStateOf(0f) }
     var seekLockUntilMs by remember { mutableLongStateOf(0L) }
     var dragVerticalOffset by remember { mutableFloatStateOf(0f) }
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
+    var lastSnappedChapterIdx by remember { mutableIntStateOf(-1) }
 
     val (sensitivityLabel, speedFactor) = when {
         dragVerticalOffset < -130f -> "Fine 0.25x" to 0.25f
@@ -558,22 +649,26 @@ private fun ThickCapsuleSeekBar(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(28.dp)
+                    .height(34.dp)
                     .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-                    .pointerInput(safeDuration) {
+                    .pointerInput(safeDuration, chapters) {
                         detectTapGestures { offset ->
                             val frac = (offset.x / trackWidthPx).coerceIn(0f, 1f)
                             val target = (frac * safeDuration)
+                            if (chapters.size > 1 && chapters.any { abs(it.startSeconds - target) <= safeDuration * 0.015 }) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
                             dragPreviewSec = target.toFloat()
                             seekLockUntilMs = SystemClock.elapsedRealtime() + 450L
                             onSeekExact(target)
                         }
                     }
-                    .pointerInput(safeDuration) {
+                    .pointerInput(safeDuration, chapters) {
                         detectDragGestures(
                             onDragStart = { offset ->
                                 isUserSeeking = true
                                 dragVerticalOffset = 0f
+                                lastSnappedChapterIdx = -1
                                 val frac = (offset.x / trackWidthPx).coerceIn(0f, 1f)
                                 dragPreviewSec = (frac * safeDuration).toFloat()
                                 onSeekFast(dragPreviewSec.toDouble())
@@ -582,7 +677,20 @@ private fun ThickCapsuleSeekBar(
                                 change.consume()
                                 dragVerticalOffset = (dragVerticalOffset + dragAmount.y).coerceIn(-220f, 20f)
                                 val deltaFrac = (dragAmount.x / trackWidthPx) * speedFactor
-                                dragPreviewSec = (dragPreviewSec + deltaFrac * safeDuration.toFloat()).coerceIn(0f, safeDuration.toFloat())
+                                val rawSec = (dragPreviewSec + deltaFrac * safeDuration.toFloat()).coerceIn(0f, safeDuration.toFloat())
+                                // Subtle magnetic snap + haptic tick when dragging across chapter markers
+                                val snapWindow = safeDuration * 0.012
+                                val nearbyCh = if (chapters.size > 1) {
+                                    chapters.firstOrNull { abs(it.startSeconds - rawSec) <= snapWindow }
+                                } else null
+                                if (nearbyCh != null && nearbyCh.index != lastSnappedChapterIdx) {
+                                    lastSnappedChapterIdx = nearbyCh.index
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    dragPreviewSec = nearbyCh.startSeconds.toFloat()
+                                } else {
+                                    if (nearbyCh == null) lastSnappedChapterIdx = -1
+                                    dragPreviewSec = rawSec
+                                }
                                 onSeekFast(dragPreviewSec.toDouble())
                             },
                             onDragEnd = {
@@ -590,11 +698,13 @@ private fun ThickCapsuleSeekBar(
                                 seekLockUntilMs = SystemClock.elapsedRealtime() + 450L
                                 isUserSeeking = false
                                 dragVerticalOffset = 0f
+                                lastSnappedChapterIdx = -1
                                 onSeekExact(target)
                             },
                             onDragCancel = {
                                 isUserSeeking = false
                                 dragVerticalOffset = 0f
+                                lastSnappedChapterIdx = -1
                             },
                         )
                     },
@@ -695,9 +805,13 @@ private fun CenterCircleButton(icon: ImageVector, desc: String, size: Int, iconS
 @Composable
 private fun ActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
     Column(
-        modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp),
+        modifier = Modifier
+            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
     ) {
         Icon(icon, label, tint = Color.White, modifier = Modifier.size(19.dp))
         Text(label, style = MaterialTheme.typography.labelSmall.copy(color = Color(0xECFFFFFF), fontSize = 9.5.sp), maxLines = 1, softWrap = false)

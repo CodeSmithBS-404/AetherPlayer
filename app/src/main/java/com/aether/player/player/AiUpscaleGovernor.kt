@@ -29,9 +29,9 @@ class AiUpscaleGovernor {
     ): UpscalePreset {
         val base = when (requested) {
             UpscalePreset.AI_AUTO -> when {
-                sourceWidth >= 3200 || sourceHeight >= 1800 -> UpscalePreset.OFF // Native 4K needs minimal scaling
-                sourceWidth in 1..1280 || sourceHeight in 1..720 -> UpscalePreset.AI_CINEMA
-                else -> UpscalePreset.AI_BALANCED_HD
+                sourceHeight >= 1440 || sourceWidth >= 2560 -> UpscalePreset.OFF // Native 2K/4K uses hwdec + tone-mapping + spline36
+                sourceHeight in 1..720 || sourceWidth in 1..1280 -> UpscalePreset.AI_CINEMA // <=720p: FSR + CAS
+                else -> UpscalePreset.AI_BALANCED_HD // 721p-1080p: CAS + spline36
             }
             else -> requested
         }

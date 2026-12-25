@@ -1,0 +1,66 @@
+# AetherPlayer — Project State
+
+**Last Updated:** 2026-12-25  
+**Current Version:** `2.8.3` (`versionCode = 112`)  
+**Canonical Application ID:** `com.codesmith.aetherplayer` (must remain unchanged across all builds to preserve in-place updates, permissions, and watch history)  
+**Namespace:** `com.aether.player`  
+**SDK Targets:** `minSdk = 26`, `compileSdk = 37` (minor 2), `targetSdk = 37`
+
+---
+
+## 1. Player Engine (`libmpv`) & 2K/4K Hardware Pipeline
+- **Wrapper:** `app/src/main/java/com/aether/player/player/MpvPlayerEngine.kt` (`io.github.midasvo:libmpv:1.5.1`).
+- **Strict Surface-Ready Gate:** `loadFile` / `loadImmediate` defer loading with `pendingLoadRequireSurface = true` until `SurfaceHolder.surface.isValid == true` and `MPVLib.attachSurface(surface)` completes. `SurfaceView` stays mounted outside `AnimatedVisibility` to prevent recreation crashes.
+- **2K/4K Hardware Pipeline:**
+  - `hwdec=mediacodec-copy` as primary (avoids `h264_mediacodec` failing with `Both surface and native_window are NULL`).
+  - `vo=gpu`, `gpu-api=opengl`, `gpu-context=android`, `opengl-es=yes`, `opengl-pbo=yes`.
+  - `vd-lavc-threads=4`, `vd-lavc-fast=yes`, `video-sync=audio`, `framedrop=vo`.
+  - `cache=yes`, `demuxer-max-bytes=128MiB` (default `networkCacheMb = 128`, clamped `128..512`), `demuxer-max-back-bytes=32MiB` minimum.
+- **Guarded Property Writes & Debounced Resize:**
+  - `lastAppliedProps` caches applied `libmpv` properties so unchanged values are never re-sent (eliminates `6x video-reconfig` bursts).
+  - `android-surface-size` updates are debounced by `80 ms` via the main `Handler`, and initial size is applied before `vo=gpu`.
+- **Zero Main-Thread Property Polling Errors:**
+  - `time-pos`, `duration`, `eof-reached`, `video-params/aspect`, `video-params/rotate`, `width`, `height`, `aid`, and `sid` are observed asynchronously via `MPVLib` property flows.
+  - `getPositionSeconds()`, `getDurationSeconds()`, `getEofReached()`, and `getVideoParamsSnapshot()` serve `@Volatile` cached values on the main thread and before `file-loaded`, eliminating `property not found` / `property unavailable` errors.
+
+---
+
+## 2. Smooth Entry, Resume & Transition Architecture
+- **Native Resume Start:** `loadImmediate` sets `start` natively (`setOptionString("start", "+<sec>")`) before `loadfile` when `startSec > 1.0`, eliminating post-load `seek` jumps. Reset to `"none"` on `MpvPlayerEvent.FileLoaded`.
+- **First-Frame Fade-In Curtain & Audio Ramp:**
+  - Solid `#000000` curtain covers `SurfaceView` until `PlaybackRestart` (or `time-pos > 0` / `450 ms` fallback) when opening a video or switching episodes (`playVideoFromQueue` resets `firstFrameRendered = false`).
+  - Entry volume starts at `0` for video loads and smoothly ramps to target volume over `150 ms` (`rampEntryVolumeToTarget(150L)`) once the first frame reveals.
+  - Curtain exits with `fadeOut(tween(220))`.
+- **Navigation / Overlay Transitions:** `PlayerScreen` enters with `fade` + `scale` (`0.96f -> 1f`, `tween(240)`) and exits with `tween(200)` on a `graphicsLayer` wrapper (keeping `SurfaceView` mounted).
+
+---
+
+## 3. High-Bit-Depth Picture Quality & Adaptive AI Upscaling
+- **Global Rendering Defaults:**
+  - `scale=spline36`, `cscale=spline36`, `dscale=mitchell`
+  - `correct-downscaling=yes`, `sigmoid-upscaling=yes`
+  - `deband=yes`, `deband-iterations=2`, `deband-threshold=48`
+  - `dither-depth=auto`, `tone-mapping=bt.2446a`
+- **Adaptive Resolution Tiers (`AiUpscaleGovernor` & `MpvPlayerEngine.applyUpscalePresetSync`):**
+  - `<= 720p`: `FSR.glsl` + `CAS.glsl` (`AI_CINEMA`)
+  - `721p–1080p`: `CAS.glsl` + `spline36` (`AI_BALANCED_HD`)
+  - `>= 1440p` (2K / 4K): native hardware decode + `tone-mapping=bt.2446a` (no heavy `FSR.glsl`; `AI_AUTO` resolves to `OFF`)
+
+---
+
+## 4. Library, HUD & Thumbnail State
+- **Grid/List View Switching:** Persisted via DataStore (`UserPreferences.toggleLibraryViewMode()`) across `Folders`, `Series`, and `All Videos` (`chunked(2)` rows with `12.dp` spacing in Grid mode).
+- **Thumbnail Caching:** Coil 25% memory cache + 100 MiB disk cache, `crossfade(false)`, `Precision.INEXACT`, stable `memoryCacheKey`/`diskCacheKey`, and `readyVersion` merged into thumbnail loaders to prevent pop-in/flicker.
+- **Player HUD:** Center transport controls anchored at full-screen `Alignment.Center`; chapter bar docked inside bottom `Column` above seek bar with `10.dp` spacing; dynamic subtitle lift (`sub-margin-y`) when HUD is visible.
+
+---
+
+## 5. Build, Persistent Signing & GitHub Releases
+- **Canonical Versioning:** Single source of truth in `app/build.gradle.kts` (`versionCode = 112`, `versionName = "2.8.3"`). No `GITHUB_RUN_NUMBER` / `v2.2.x` overrides.
+- **Signing (`signingConfigs.release`):** Reads `KEYSTORE_PATH`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` from environment variables (with backward-compatible fallback to `RELEASE_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`, and deterministic `app/aether-sideload.jks` fallback for local/unconfigured builds).
+- **CI Workflow (`.github/workflows/build-apk.yml`):**
+  - Decodes persistent keystore from `secrets.KEYSTORE_BASE64` (fallback `secrets.SIGNING_KEYSTORE_BASE64`).
+  - Runs `./gradlew testDebugUnitTest --stacktrace` and `./gradlew assembleRelease --stacktrace`.
+  - Reads `versionCode`/`versionName` directly from `app/build.gradle.kts`.
+  - Uploads release APK as `AetherPlayer-v${VERSION_NAME}-release.apk` with `--latest`.
+- **In-App Updater (`AppUpdater.kt`):** Compares both `versionCode` and semantic `versionName` against GitHub `releases/latest` and prioritizes `AetherPlayer-v*-release.apk` assets.

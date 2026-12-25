@@ -144,12 +144,12 @@ fun PlayerScreen(
     val showScreen = hasEntered && !isExiting
     val screenAlpha by animateFloatAsState(
         targetValue = if (showScreen) 1f else 0f,
-        animationSpec = tween(durationMillis = if (isExiting) 180 else 220),
+        animationSpec = tween(durationMillis = if (isExiting) 200 else 240),
         label = "player_screen_alpha",
     )
     val screenScale by animateFloatAsState(
-        targetValue = if (showScreen) 1f else 0.965f,
-        animationSpec = tween(durationMillis = if (isExiting) 180 else 220),
+        targetValue = if (showScreen) 1f else 0.96f,
+        animationSpec = tween(durationMillis = if (isExiting) 200 else 240),
         label = "player_screen_scale",
     )
 
@@ -169,7 +169,7 @@ fun PlayerScreen(
         isExiting = true
         viewModel.onExplicitExit()
         transitionScope.launch {
-            delay(180L)
+            delay(200L)
             onDone()
         }
     }
@@ -370,7 +370,7 @@ fun PlayerScreen(
                     val startBrightness = brightnessLevel
                     val startSysNorm = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxSysVolume
                     val startCombinedVol = startSysNorm + (state.boostVolumePercent - 100).coerceAtLeast(0) / 100f
-                    val startPosSec = viewModel.engine.getPositionSeconds()
+                    val startPosSec = viewModel.positionSec.value
                     var pendingScrubSec: Double? = null
                     var zoomAccum = state.zoomScale
                     var pinchToFillAnnounced = false
@@ -500,12 +500,12 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // Solid #000000 cover overlay until first video frame is ready (and during entry/exit)
-        // to eliminate harsh cuts, stretched frames, or green/black flashes on launch & unlock
+        // Solid #000000 curtain over SurfaceView until first video frame is ready (and during entry/exit)
+        // to eliminate harsh cuts, stretched frames, or green/black flashes on launch & episode switch
         AnimatedVisibility(
             visible = !showScreen || (!state.isAudioOnly && !state.firstFrameRendered),
             enter = fadeIn(tween(140)),
-            exit = fadeOut(tween(180)),
+            exit = fadeOut(tween(220)),
         ) {
             Box(modifier = Modifier.fillMaxSize().background(OledBlack))
         }

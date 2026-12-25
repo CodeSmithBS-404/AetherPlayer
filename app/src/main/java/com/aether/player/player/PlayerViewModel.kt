@@ -512,7 +512,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             engine.durationFlow().filterNotNull().distinctUntilChanged().collect { dur ->
-                if (dur > 0.0) _uiState.update { it.copy(durationSec = dur) }
+                if (dur > 0.0) {
+                    engine.updateObservedDuration(dur)
+                    _uiState.update { it.copy(durationSec = dur) }
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            engine.eofReachedFlow().filterNotNull().distinctUntilChanged().collect { eof ->
+                engine.updateObservedEof(eof)
             }
         }
 
@@ -535,6 +544,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             engine.videoWidthFlow().filterNotNull().distinctUntilChanged().collect { w ->
+                engine.updateObservedVideoWidth(w.toInt())
                 _uiState.update { it.copy(videoWidth = w.toInt()) }
                 tryInstantFirstFrameOrientation()
             }
@@ -542,8 +552,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             engine.videoHeightFlow().filterNotNull().distinctUntilChanged().collect { h ->
+                engine.updateObservedVideoHeight(h.toInt())
                 _uiState.update { it.copy(videoHeight = h.toInt()) }
                 tryInstantFirstFrameOrientation()
+            }
+        }
+
+        viewModelScope.launch {
+            engine.videoAspectFlow().filterNotNull().distinctUntilChanged().collect { aspect ->
+                engine.updateObservedVideoAspect(aspect.toFloat())
+            }
+        }
+
+        viewModelScope.launch {
+            engine.videoRotateFlow().filterNotNull().distinctUntilChanged().collect { rotate ->
+                engine.updateObservedVideoRotate(rotate.toInt())
             }
         }
 
@@ -600,6 +623,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             engine.eventFlow().collect { event ->
                 when (event) {
                     is MpvPlayerEvent.FileLoaded -> {
+                        engine.markFileLoaded()
                         // Reset `start` to "none" immediately after loading so subsequent reloads/seeks never jump
                         engine.resetStartProperty()
                         if (applySavedTracksOnLoad) {
@@ -644,12 +668,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                             startStallWatchdog()
                             scheduleFirstFrameFallbackReveal()
                         } else {
+                            engine.rampEntryVolumeToTarget(150L)
                             _uiState.update { it.copy(firstFrameRendered = true) }
                         }
                     }
 
                     is MpvPlayerEvent.PlaybackRestart -> {
                         firstFrameRevealJob?.cancel()
+                        engine.rampEntryVolumeToTarget(150L)
                         if (!_uiState.value.firstFrameRendered) {
                             _uiState.update { it.copy(firstFrameRendered = true) }
                         }
@@ -734,6 +760,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun playVideoFromQueue(video: VideoItem) {
         persistPlaybackState()
+        _uiState.update { it.copy(firstFrameRendered = false) }
         loadedKey = null
         loadMedia(video.mediaKey, video.contentUri, video.cleanTitle.ifBlank { video.title })
     }
@@ -768,14 +795,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             } else if (cached != null) {
                 runCatching { UpscalePreset.valueOf(cached.preset) }.getOrNull() ?: UpscalePreset.AI_BALANCED_HD
             } else {
-                val minDim = if (w > 0 && h > 0) minOf(w, h) else 720
                 when {
-                    minDim <= 720 -> UpscalePreset.AI_CINEMA
-                    minDim <= 1080 -> UpscalePreset.AI_BALANCED_HD
-                    else -> UpscalePreset.OFF
+                    h >= 1440 || w >= 2560 -> UpscalePreset.OFF
+                    h in 1..720 || w in 1..1280 -> UpscalePreset.AI_CINEMA
+                    else -> UpscalePreset.AI_BALANCED_HD
                 }
             }
-            engine.applyUpscalePreset(resolved)
+            engine.applyUpscalePreset(resolved, sourceHeight = h)
             _uiState.update { it.copy(effectiveUpscalePreset = resolved) }
             if (key.isNotBlank() && cached == null) {
                 withContext(Dispatchers.IO) {
@@ -831,8 +857,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             if (positionObserverJob?.isActive == true) return
             positionObserverJob = viewModelScope.launch {
                 engine.positionFlow().filterNotNull().collect { pos ->
+                    engine.updateObservedPosition(pos)
                     if (pos > 0.0 && !_uiState.value.firstFrameRendered) {
                         firstFrameRevealJob?.cancel()
+                        engine.rampEntryVolumeToTarget(150L)
                         _uiState.update { it.copy(firstFrameRendered = true) }
                     }
                     if (android.os.SystemClock.elapsedRealtime() >= seekLockUntilMs) {
@@ -881,6 +909,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         firstFrameRevealJob?.cancel()
         firstFrameRevealJob = viewModelScope.launch {
             delay(delayMs)
+            engine.rampEntryVolumeToTarget(150L)
             if (!_uiState.value.firstFrameRendered && activeSurface?.isValid == true) {
                 _uiState.update { it.copy(firstFrameRendered = true) }
             }

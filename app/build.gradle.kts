@@ -19,8 +19,8 @@ android {
         applicationId = "com.codesmith.aetherplayer"
         minSdk = 26
         targetSdk = 37
-        versionCode = 111
-        versionName = "2.8.2"
+        versionCode = 112
+        versionName = "2.8.3"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -29,10 +29,18 @@ android {
 
     signingConfigs {
         create("release") {
-            val envKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
-            val envStorePass = System.getenv("SIGNING_STORE_PASSWORD")
-            val envKeyAlias = System.getenv("SIGNING_KEY_ALIAS")
-            val envKeyPass = System.getenv("SIGNING_KEY_PASSWORD")
+            val envKeystorePath = System.getenv("KEYSTORE_PATH")
+                ?.takeIf { it.isNotBlank() }
+                ?: System.getenv("RELEASE_KEYSTORE_PATH")
+            val envStorePass = System.getenv("KEYSTORE_PASSWORD")
+                ?.takeIf { it.isNotBlank() }
+                ?: System.getenv("SIGNING_STORE_PASSWORD")
+            val envKeyAlias = System.getenv("KEY_ALIAS")
+                ?.takeIf { it.isNotBlank() }
+                ?: System.getenv("SIGNING_KEY_ALIAS")
+            val envKeyPass = System.getenv("KEY_PASSWORD")
+                ?.takeIf { it.isNotBlank() }
+                ?: System.getenv("SIGNING_KEY_PASSWORD")
 
             if (!envKeystorePath.isNullOrBlank() && file(envKeystorePath).exists() &&
                 !envStorePass.isNullOrBlank() && !envKeyAlias.isNullOrBlank() && !envKeyPass.isNullOrBlank()

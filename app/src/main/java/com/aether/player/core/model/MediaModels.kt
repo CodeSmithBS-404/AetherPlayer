@@ -429,7 +429,7 @@ data class AppSettings(
     val autoSkipIntroHint: Boolean = true,
     val autoPlayNext: Boolean = true,
     val autoResumeAfterUnlock: Boolean = true,
-    val networkCacheMb: Int = 64,
+    val networkCacheMb: Int = 128,
     val customShaderPath: String? = null,
     val customShaderName: String? = null,
     val customShaderEnabled: Boolean = false,
