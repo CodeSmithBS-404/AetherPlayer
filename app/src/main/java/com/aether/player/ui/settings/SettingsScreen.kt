@@ -226,7 +226,7 @@ fun SettingsScreen(
                             Button(
                                 onClick = {
                                     downloadProgress = 0f
-                                    updateStatus = "Downloading AetherPlayer-release.apk…"
+                                    updateStatus = "Downloading AetherPlayer v${readyUpdate.versionName}…"
                                     scope.launch {
                                         AppUpdater.downloadAndInstall(context, readyUpdate.downloadUrl) { p ->
                                             downloadProgress = p

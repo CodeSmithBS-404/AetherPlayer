@@ -6,10 +6,6 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-val appVersionCode = ciRunNumber + 100
-val appVersionName = "2.2.$ciRunNumber"
-
 android {
     namespace = "com.aether.player"
     compileSdk {
@@ -23,11 +19,8 @@ android {
         applicationId = "com.codesmith.aetherplayer"
         minSdk = 26
         targetSdk = 37
-        versionCode = appVersionCode
-        versionName = appVersionName
-        // ...
-        versionCode = 28        // Increment by 1 from your previous release
-        versionName = "2.8.0"   // Set your new release version
+        versionCode = 111
+        versionName = "2.8.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

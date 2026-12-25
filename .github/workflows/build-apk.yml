@@ -65,19 +65,30 @@ jobs:
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --stacktrace
 
-      - name: Prepare AetherPlayer-release.apk
+      - name: Read Version from app/build.gradle.kts & Prepare Versioned APK
         run: |
+          VERSION_CODE="$(grep -E '^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*[0-9]+' app/build.gradle.kts | head -n1 | sed -E 's/.*=[[:space:]]*([0-9]+).*/\1/')"
+          VERSION_NAME="$(grep -E '^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then
+            echo "Failed to read versionCode/versionName from app/build.gradle.kts" >&2
+            exit 1
+          fi
+          APK_NAME="AetherPlayer-v${VERSION_NAME}-release.apk"
           test -f app/build/outputs/apk/release/app-release.apk
-          cp app/build/outputs/apk/release/app-release.apk AetherPlayer-release.apk
-          ls -lh AetherPlayer-release.apk
+          cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
+          ls -lh "$APK_NAME"
+          {
+            echo "VERSION_CODE=$VERSION_CODE"
+            echo "VERSION_NAME=$VERSION_NAME"
+            echo "APK_NAME=$APK_NAME"
+          } >> "$GITHUB_ENV"
 
       - name: Publish Versioned Release APK via native gh CLI
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))
-          VERSION_NAME="2.2.${GITHUB_RUN_NUMBER}"
           TAG="v${VERSION_NAME}"
+          echo "Publishing release ${TAG} (versionCode=${VERSION_CODE}, asset=${APK_NAME})"
           COMMIT_MSG="$(git log -1 --pretty=%B)"
           NOTES="vName:${VERSION_NAME} | vCode:${VERSION_CODE}
 
@@ -87,18 +98,18 @@ jobs:
           ${COMMIT_MSG}
 
           ### Install / Update In Place
-          Tap \`AetherPlayer-release.apk\` below and allow installing unknown apps if prompted.
+          Tap \`${APK_NAME}\` below and allow installing unknown apps if prompted.
           Uses canonical package \`com.codesmith.aetherplayer\` with consistent signing so newer builds update directly over older ones without duplicates.
           Full R8 shrinking + resource shrinking enabled across \`arm64-v8a\`, \`armeabi-v7a\`, and \`x86_64\` (Android 8.0 / API 26+, 16 KB page-size compliant)."
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" AetherPlayer-release.apk --clobber
+            gh release upload "$TAG" "$APK_NAME" --clobber
             gh release edit "$TAG" \
               --title "AetherPlayer ${TAG}" \
               --notes "$NOTES" \
               --latest
           else
-            gh release create "$TAG" AetherPlayer-release.apk \
+            gh release create "$TAG" "$APK_NAME" \
               --title "AetherPlayer ${TAG}" \
               --latest \
               --target main \

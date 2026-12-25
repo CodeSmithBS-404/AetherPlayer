@@ -23,15 +23,49 @@ data class UpdateInfo(
 )
 
 /**
- * Queries GitHub Releases API for `CodeSmithBS-404/AetherPlayer`, compares exact
- * `versionCode`, downloads `AetherPlayer-release.apk` to app cache, and launches
+ * Queries GitHub Releases API for `CodeSmithBS-404/AetherPlayer`, compares both
+ * `versionCode` and semantic `versionName`, downloads the versioned release APK
+ * (`AetherPlayer-v*-release.apk` or any `.apk` asset) to app cache, and launches
  * Android's package installer via `FileProvider`.
  */
 object AppUpdater {
 
     private const val RELEASES_API = "https://api.github.com/repos/CodeSmithBS-404/AetherPlayer/releases/latest"
     private val versionCodeRegex = Regex("""vCode[:\s]+(\d+)""", RegexOption.IGNORE_CASE)
-    private val versionNameRegex = Regex("""vName[:\s]+([0-9.]+)""", RegexOption.IGNORE_CASE)
+    private val versionNameRegex = Regex("""vName[:\s]+v?([0-9]+(?:\.[0-9]+)*)""", RegexOption.IGNORE_CASE)
+    private val semverRegex = Regex("""v?([0-9]+(?:\.[0-9]+)*)""", RegexOption.IGNORE_CASE)
+
+    internal fun compareSemanticVersions(a: String, b: String): Int {
+        val partsA = parseSemanticVersion(a)
+        val partsB = parseSemanticVersion(b)
+        if (partsA.isEmpty() && partsB.isEmpty()) return 0
+        val maxLen = maxOf(partsA.size, partsB.size)
+        for (i in 0 until maxLen) {
+            val segA = partsA.getOrElse(i) { 0 }
+            val segB = partsB.getOrElse(i) { 0 }
+            if (segA != segB) return segA.compareTo(segB)
+        }
+        return 0
+    }
+
+    internal fun isUpdateAvailable(
+        localVersionCode: Int,
+        localVersionName: String,
+        remoteVersionCode: Int,
+        remoteVersionName: String,
+    ): Boolean {
+        val semverDiff = compareSemanticVersions(remoteVersionName, localVersionName)
+        return when {
+            remoteVersionCode > 0 && remoteVersionCode > localVersionCode -> true
+            remoteVersionCode > 0 && remoteVersionCode < localVersionCode -> false
+            else -> semverDiff > 0
+        }
+    }
+
+    private fun parseSemanticVersion(raw: String): List<Int> {
+        val match = semverRegex.find(raw.trim()) ?: return emptyList()
+        return match.groupValues[1].split('.').mapNotNull { it.toIntOrNull() }
+    }
 
     suspend fun checkForUpdate(): Result<UpdateInfo> = withContext(Dispatchers.IO) {
         runCatching {
@@ -47,6 +81,7 @@ object AppUpdater {
                 if (code !in 200..299) error("GitHub API returned HTTP $code")
                 val json = JSONObject(conn.inputStream.bufferedReader().readText())
                 val body = json.optString("body", "")
+                val tagName = json.optString("tag_name", "")
                 val name = json.optString("name", "")
                 val assets = json.optJSONArray("assets")
                 var apkUrl = ""
@@ -58,6 +93,9 @@ object AppUpdater {
                         if (assetName.endsWith(".apk", ignoreCase = true)) {
                             apkUrl = asset.optString("browser_download_url")
                             apkSize = asset.optLong("size", 0L)
+                            if (assetName.startsWith("AetherPlayer-v", ignoreCase = true) &&
+                                assetName.endsWith("-release.apk", ignoreCase = true)
+                            ) break
                             if (assetName.equals("AetherPlayer-release.apk", ignoreCase = true)) break
                         }
                     }
@@ -65,12 +103,17 @@ object AppUpdater {
                 if (apkUrl.isBlank()) error("No APK asset attached to the latest release.")
 
                 val remoteCode = versionCodeRegex.find(body)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                val remoteName = versionNameRegex.find(body)?.groupValues?.get(1) ?: name
-                val hasUpdate = if (remoteCode > 0) {
-                    remoteCode > BuildConfig.VERSION_CODE
-                } else {
-                    false
-                }
+                val rawRemoteName = versionNameRegex.find(body)?.groupValues?.get(1)
+                    ?: semverRegex.find(tagName)?.groupValues?.get(1)
+                    ?: semverRegex.find(name)?.groupValues?.get(1)
+                    ?: tagName.removePrefix("v").ifBlank { name }
+                val remoteName = rawRemoteName.trim().removePrefix("v").removePrefix("V")
+                val hasUpdate = isUpdateAvailable(
+                    localVersionCode = BuildConfig.VERSION_CODE,
+                    localVersionName = BuildConfig.VERSION_NAME,
+                    remoteVersionCode = remoteCode,
+                    remoteVersionName = remoteName,
+                )
 
                 UpdateInfo(
                     versionName = remoteName,
