@@ -27,6 +27,7 @@ import com.aether.player.core.model.OledAccent
 import com.aether.player.core.model.SortDirection
 import com.aether.player.core.model.SubtitleFont
 import com.aether.player.core.model.UpscalePreset
+import com.aether.player.core.model.UpscaleStrength
 import com.aether.player.core.model.VideoQualityMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
@@ -55,6 +56,7 @@ class UserPreferences(private val context: Context) {
             defaultOrientation = enumOrDefault(prefs[KEY_DEFAULT_ORIENT], DefaultOrientation.AUTO_BY_RATIO),
             videoQualityMode = enumOrDefault(prefs[KEY_QUALITY_MODE], VideoQualityMode.BATTERY_SAVER),
             upscalePreset = enumOrDefault(prefs[KEY_UPSCALE_PRESET], UpscalePreset.OFF),
+            upscaleStrength = enumOrDefault(prefs[KEY_UPSCALE_STRENGTH], UpscaleStrength.BALANCED),
             ambientModeEnabled = prefs[KEY_AMBIENT_MODE] ?: false,
             renderProfile = prefs[KEY_RENDER_PROFILE] ?: "auto",
             debandEnabled = prefs[KEY_DEBAND] ?: true,
@@ -113,6 +115,7 @@ class UserPreferences(private val context: Context) {
     suspend fun setDefaultOrientation(orient: DefaultOrientation) = edit { it[KEY_DEFAULT_ORIENT] = orient.name }
     suspend fun setVideoQualityMode(mode: VideoQualityMode) = edit { it[KEY_QUALITY_MODE] = mode.name }
     suspend fun setUpscalePreset(preset: UpscalePreset) = edit { it[KEY_UPSCALE_PRESET] = preset.name }
+    suspend fun setUpscaleStrength(strength: UpscaleStrength) = edit { it[KEY_UPSCALE_STRENGTH] = strength.name }
     suspend fun setAmbientModeEnabled(enabled: Boolean) = edit { it[KEY_AMBIENT_MODE] = enabled }
     suspend fun getLastMediaStoreVersion(): String =
         context.aetherDataStore.data.map { it[KEY_MEDIASTORE_VERSION].orEmpty() }.firstOrNull().orEmpty()
@@ -322,6 +325,7 @@ class UserPreferences(private val context: Context) {
         val KEY_ADAPTIVE_ORIENT = booleanPreferencesKey("adaptive_orient")
         val KEY_DEFAULT_ORIENT = stringPreferencesKey("default_orient")
         val KEY_UPSCALE_PRESET = stringPreferencesKey("upscale_preset")
+        val KEY_UPSCALE_STRENGTH = stringPreferencesKey("upscale_strength")
         val KEY_AMBIENT_MODE = booleanPreferencesKey("ambient_mode")
         val KEY_MEDIASTORE_VERSION = stringPreferencesKey("mediastore_version")
         val KEY_RENDER_PROFILE = stringPreferencesKey("render_profile")

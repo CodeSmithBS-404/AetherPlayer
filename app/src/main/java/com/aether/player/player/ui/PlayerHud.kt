@@ -71,6 +71,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -104,6 +105,7 @@ import com.aether.player.core.model.ChapterInfo
 import com.aether.player.core.model.OnlineSubtitleResult
 import com.aether.player.core.model.ScreenLockMode
 import com.aether.player.core.model.UpscalePreset
+import com.aether.player.core.model.UpscaleStrength
 import com.aether.player.core.model.VideoEqState
 import com.aether.player.core.model.VideoItem
 import com.aether.player.core.util.Formatters
@@ -154,6 +156,9 @@ fun PlayerHud(
     onSearchOnlineSubs: (String, String, String, String) -> Unit,
     onDownloadOnlineSub: (OnlineSubtitleResult) -> Unit,
     onSelectUpscalePreset: (UpscalePreset) -> Unit,
+    onSelectUpscaleStrength: (UpscaleStrength) -> Unit = {},
+    onJumpToChapter: (ChapterInfo) -> Unit = { ch -> onSeekTo(ch.startSeconds) },
+    onSeekDragStateChanged: (Boolean) -> Unit = {},
     onToggleCompareBypass: () -> Unit,
     onSetCompareBypass: (Boolean) -> Unit = {},
     onToggleDeband: () -> Unit,
@@ -250,8 +255,8 @@ fun PlayerHud(
 
     AnimatedVisibility(
         visible = state.isHudVisible,
-        enter = fadeIn(tween(180)),
-        exit = fadeOut(tween(220)),
+        enter = fadeIn(tween(200)),
+        exit = fadeOut(tween(200)),
         modifier = Modifier.fillMaxSize(),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -322,8 +327,8 @@ fun PlayerHud(
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .animateEnterExit(
-                            enter = slideInVertically(tween(180)) { -slideOffsetPx },
-                            exit = slideOutVertically(tween(220)) { -slideOffsetPx },
+                            enter = slideInVertically(tween(200)) { -slideOffsetPx },
+                            exit = slideOutVertically(tween(200)) { -slideOffsetPx },
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -402,8 +407,8 @@ fun PlayerHud(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .animateEnterExit(
-                            enter = slideInVertically(tween(180)) { slideOffsetPx },
-                            exit = slideOutVertically(tween(220)) { slideOffsetPx },
+                            enter = slideInVertically(tween(200)) { slideOffsetPx },
+                            exit = slideOutVertically(tween(200)) { slideOffsetPx },
                         ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -418,8 +423,11 @@ fun PlayerHud(
                     ) {
                         ThickCapsuleSeekBar(
                             positionFlow = positionFlow,
+                            uiPositionSec = state.currentPositionSec,
+                            seekJumpSeq = state.seekJumpSeq,
                             durationSec = state.durationSec,
                             chapters = state.chapters,
+                            onDragStateChanged = onSeekDragStateChanged,
                             onSeekFast = onSeekFast,
                             onSeekExact = onSeekTo,
                         )
@@ -571,13 +579,13 @@ fun PlayerHud(
             onDownloadOnline = onDownloadOnlineSub,
             onDismiss = onCloseSheet,
         )
-        PlayerSheet.VIDEO -> VideoUpscaleSheet(state, onSelectUpscalePreset, onToggleCompareBypass, onSetCompareBypass, onToggleDeband, onUpdateVideoEq, onCloseSheet)
+        PlayerSheet.VIDEO -> VideoUpscaleSheet(state, onSelectUpscalePreset, onSelectUpscaleStrength, onToggleCompareBypass, onSetCompareBypass, onToggleDeband, onUpdateVideoEq, onCloseSheet)
         PlayerSheet.SPEED -> SpeedSheet(state.speed, onSetSpeed, onCloseSheet)
         PlayerSheet.QUEUE -> VideoQueueSheet(state.mediaKey, { v -> onPlayQueueVideo(v) }, onCloseSheet)
         PlayerSheet.INFO -> VideoInfoSheet(state.videoInfo, onCloseSheet)
         PlayerSheet.TOOLS -> ToolsSheet(state, onSetSpeed, onAddBookmark, onFrameBack, onFrameForward, onScreenshot, onToggleAbLoop, { onOpenSheet(PlayerSheet.SLEEP_TIMER) }, { onOpenSheet(PlayerSheet.INFO) }, onSetLockMode, onResetZoom, onCloseSheet)
         PlayerSheet.SLEEP_TIMER -> SleepTimerSheet(state, onSetSleepMinutes, onToggleSleepEnd, onCloseSheet)
-        PlayerSheet.CHAPTERS -> ChapterAndBookmarksSheet(state.chapters, state.currentChapterIndex, state.bookmarks, { ch -> onSeekTo(ch.startSeconds); onCloseSheet() }, onPrevChapter, onNextChapter, { bm -> onSeekTo(bm.timestampMs / 1000.0); onCloseSheet() }, onAddBookmark, onDeleteBookmark, onCloseSheet)
+        PlayerSheet.CHAPTERS -> ChapterAndBookmarksSheet(state.chapters, state.currentChapterIndex, state.bookmarks, { ch -> onJumpToChapter(ch); onCloseSheet() }, onPrevChapter, onNextChapter, { bm -> onSeekTo(bm.timestampMs / 1000.0); onCloseSheet() }, onAddBookmark, onDeleteBookmark, onCloseSheet)
         null -> Unit
     }
 }
@@ -592,8 +600,11 @@ fun PlayerHud(
 @Composable
 private fun ThickCapsuleSeekBar(
     positionFlow: StateFlow<Double>,
+    uiPositionSec: Double,
+    seekJumpSeq: Long,
     durationSec: Double,
     chapters: List<ChapterInfo>,
+    onDragStateChanged: (Boolean) -> Unit,
     onSeekFast: (Double) -> Unit,
     onSeekExact: (Double) -> Unit,
 ) {
@@ -607,14 +618,25 @@ private fun ThickCapsuleSeekBar(
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
     var lastSnappedChapterIdx by remember { mutableIntStateOf(-1) }
 
+    // Programmatic chapter jumps / skips always override any stale settle lock immediately
+    LaunchedEffect(seekJumpSeq) {
+        if (seekJumpSeq > 0L) {
+            seekLockUntilMs = 0L
+            isUserSeeking = false
+            onDragStateChanged(false)
+            dragPreviewSec = uiPositionSec.toFloat()
+        }
+    }
+
     val (sensitivityLabel, speedFactor) = when {
         dragVerticalOffset < -130f -> "Fine 0.25x" to 0.25f
         dragVerticalOffset < -55f -> "Slow 0.5x" to 0.50f
         else -> "Normal" to 1.0f
     }
 
+    val syncedPosSec = if (livePosSec > 0.0 || uiPositionSec <= 0.0) livePosSec else uiPositionSec
     val isLocked = isUserSeeking || SystemClock.elapsedRealtime() < seekLockUntilMs
-    val displaySec = if (isLocked) dragPreviewSec.toDouble() else livePosSec
+    val displaySec = if (isLocked) dragPreviewSec.toDouble() else syncedPosSec
     val displayFraction = (displaySec / safeDuration).toFloat().coerceIn(0f, 1f)
     val previewChapter = remember(chapters, displaySec) {
         if (chapters.size > 1) chapters.lastOrNull { it.startSeconds <= displaySec }?.title else null
@@ -667,6 +689,7 @@ private fun ThickCapsuleSeekBar(
                         detectDragGestures(
                             onDragStart = { offset ->
                                 isUserSeeking = true
+                                onDragStateChanged(true)
                                 dragVerticalOffset = 0f
                                 lastSnappedChapterIdx = -1
                                 val frac = (offset.x / trackWidthPx).coerceIn(0f, 1f)
@@ -697,12 +720,14 @@ private fun ThickCapsuleSeekBar(
                                 val target = dragPreviewSec.toDouble()
                                 seekLockUntilMs = SystemClock.elapsedRealtime() + 450L
                                 isUserSeeking = false
+                                onDragStateChanged(false)
                                 dragVerticalOffset = 0f
                                 lastSnappedChapterIdx = -1
                                 onSeekExact(target)
                             },
                             onDragCancel = {
                                 isUserSeeking = false
+                                onDragStateChanged(false)
                                 dragVerticalOffset = 0f
                                 lastSnappedChapterIdx = -1
                             },

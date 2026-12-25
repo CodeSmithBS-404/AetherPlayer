@@ -12,44 +12,52 @@
 - **Wrapper:** `app/src/main/java/com/aether/player/player/MpvPlayerEngine.kt` (`io.github.midasvo:libmpv:1.5.1`).
 - **Strict Surface-Ready Gate:** `loadFile` / `loadImmediate` defer loading with `pendingLoadRequireSurface = true` until `SurfaceHolder.surface.isValid == true` and `MPVLib.attachSurface(surface)` completes. `SurfaceView` stays mounted outside `AnimatedVisibility` to prevent recreation crashes.
 - **2K/4K Hardware Pipeline:**
-  - `hwdec=mediacodec-copy` as primary (avoids `h264_mediacodec` failing with `Both surface and native_window are NULL`).
+  - `hwdec=mediacodec-copy` as primary (avoids `h264_mediacodec` failing with `Both surface and native_window are NULL`), locked across chapter skips, and logged once per `file-loaded` under tag `AetherPlaybackEngine` (`hwdec-current=...`).
   - `vo=gpu`, `gpu-api=opengl`, `gpu-context=android`, `opengl-es=yes`, `opengl-pbo=yes`.
-  - `vd-lavc-threads=4`, `vd-lavc-fast=yes`, `video-sync=audio`, `framedrop=vo`.
+  - `vd-lavc-threads=4`, `vd-lavc-fast=yes`, `video-sync=audio`, `framedrop=vo`, `hr-seek=no`, `audio-buffer=0.25`.
   - `cache=yes`, `demuxer-max-bytes=128MiB` (default `networkCacheMb = 128`, clamped `128..512`), `demuxer-max-back-bytes=32MiB` minimum.
+- **Stall Watchdog Stability:**
+  - Ignores active seeks (`MpvPlayerEvent.Seek` / `isSeeking`), buffering, EOF, paused state, and a `3000 ms` grace window after any chapter skip.
+  - Only steps down `hwdec` when `pause == false`, `eof-reached == false`, `seeking == false`, AND `time-pos` is genuinely frozen for `> 3000 ms`.
 - **Guarded Property Writes & Debounced Resize:**
   - `lastAppliedProps` caches applied `libmpv` properties so unchanged values are never re-sent (eliminates `6x video-reconfig` bursts).
   - `android-surface-size` updates are debounced by `80 ms` via the main `Handler`, and initial size is applied before `vo=gpu`.
-- **Zero Main-Thread Property Polling Errors:**
-  - `time-pos`, `duration`, `eof-reached`, `video-params/aspect`, `video-params/rotate`, `width`, `height`, `aid`, and `sid` are observed asynchronously via `MPVLib` property flows.
+- **Zero Main-Thread Property Polling Errors & Reliable Chapter Seek Sync:**
+  - `time-pos`, `duration`, `eof-reached`, `video-params/aspect`, `video-params/rotate`, `width`, `height`, `aid`, and `sid` are observed continuously and asynchronously via `MPVLib` property flows.
+  - `time-pos` is explicitly refreshed off the main thread on `MpvPlayerEvent.Seek` and `MpvPlayerEvent.PlaybackRestart`.
+  - Chapter skips (`skipChapterBy` / `jumpToChapter`) immediately update `currentPositionSec`, `currentChapterIndex`, and `seekJumpSeq` so `ThickCapsuleSeekBar` clears any stale settle lock and moves without delay.
   - `getPositionSeconds()`, `getDurationSeconds()`, `getEofReached()`, and `getVideoParamsSnapshot()` serve `@Volatile` cached values on the main thread and before `file-loaded`, eliminating `property not found` / `property unavailable` errors.
 
 ---
 
 ## 2. Smooth Entry, Resume & Transition Architecture
 - **Native Resume Start:** `loadImmediate` sets `start` natively (`setOptionString("start", "+<sec>")`) before `loadfile` when `startSec > 1.0`, eliminating post-load `seek` jumps. Reset to `"none"` on `MpvPlayerEvent.FileLoaded`.
-- **First-Frame Fade-In Curtain & Audio Ramp:**
+- **First-Frame Fade-In Curtain & Smooth Audio Ramp:**
   - Solid `#000000` curtain covers `SurfaceView` until `PlaybackRestart` (or `time-pos > 0` / `450 ms` fallback) when opening a video or switching episodes (`playVideoFromQueue` resets `firstFrameRendered = false`).
+  - On screen lock with Background Play armed, audio ramps smoothly (`rampVolumeToFactor`) with no click/pop while playback continues uninterrupted.
+  - On unlock/return, the `#000000` curtain holds for at least `160 ms` until the re-attached `SurfaceView` renders its first frame and exits with `fadeOut(tween(160))`.
   - Entry volume starts at `0` for video loads and smoothly ramps to target volume over `150 ms` (`rampEntryVolumeToTarget(150L)`) once the first frame reveals.
-  - Curtain exits with `fadeOut(tween(220))`.
-- **Navigation / Overlay Transitions:** `PlayerScreen` enters with `fade` + `scale` (`0.96f -> 1f`, `tween(240)`) and exits with `tween(200)` on a `graphicsLayer` wrapper (keeping `SurfaceView` mounted).
+- **Navigation / HUD / Overlay Transitions:** `PlayerScreen` enters with `fade` + `scale` (`0.96f -> 1f`, `tween(240)`) and exits with `tween(200)` on a `graphicsLayer` wrapper (keeping `SurfaceView` mounted). `PlayerHud` alpha/translation animations are unified at `tween(200)`.
 
 ---
 
 ## 3. High-Bit-Depth Picture Quality & Adaptive AI Upscaling
 - **Global Rendering Defaults:**
-  - `scale=spline36`, `cscale=spline36`, `dscale=mitchell`
+  - `scale=ewa_lanczossharp` (automatic `spline36` fallback on heavy 4K60), `cscale=spline36`, `dscale=mitchell`
   - `correct-downscaling=yes`, `sigmoid-upscaling=yes`
   - `deband=yes`, `deband-iterations=2`, `deband-threshold=48`
-  - `dither-depth=auto`, `tone-mapping=bt.2446a`
-- **Adaptive Resolution Tiers (`AiUpscaleGovernor` & `MpvPlayerEngine.applyUpscalePresetSync`):**
-  - `<= 720p`: `FSR.glsl` + `CAS.glsl` (`AI_CINEMA`)
-  - `721p–1080p`: `CAS.glsl` + `spline36` (`AI_BALANCED_HD`)
-  - `>= 1440p` (2K / 4K): native hardware decode + `tone-mapping=bt.2446a` (no heavy `FSR.glsl`; `AI_AUTO` resolves to `OFF`)
+  - `dither-depth=auto`, `tone-mapping=hable` (natively supported by `vo=gpu` on OpenGL ES 3.0)
+- **Adaptive Resolution Tiers & Strength Selector (`AiUpscaleGovernor`, `ShaderAssets`, `MpvPlayerEngine`):**
+  - Strength selector in Video Hub (`UpscaleStrength`: `Balanced`, `Sharp`, `Ultra`) persists via `UserPreferences` and materializes strength-tuned `CAS_*.glsl` / `FSR_*.glsl` variants.
+  - `<= 1080p` (720p & 1080p): `FSR.glsl` + `CAS.glsl` (`AI_CINEMA`) upscaling cleanly to display native resolution.
+  - `1440p` (2K): `CAS.glsl` + `ewa_lanczossharp` (`AI_BALANCED_HD`).
+  - `>= 2160p` (4K): native hardware decode + optional light `CAS` + `tone-mapping=hable` (no heavy `FSR.glsl`; `AI_AUTO` resolves to `OFF` for full framerate).
 
 ---
 
 ## 4. Library, HUD & Thumbnail State
 - **Grid/List View Switching:** Persisted via DataStore (`UserPreferences.toggleLibraryViewMode()`) across `Folders`, `Series`, and `All Videos` (`chunked(2)` rows with `12.dp` spacing in Grid mode).
+- **Library Bottom Padding:** `LibraryContentPane` (root Library + folder/series detail views) uses tightened `PaddingValues(bottom = 84.dp)` so the final card clears the floating bottom nav bar and Play FAB cleanly without excessive gap.
 - **Thumbnail Caching:** Coil 25% memory cache + 100 MiB disk cache, `crossfade(false)`, `Precision.INEXACT`, stable `memoryCacheKey`/`diskCacheKey`, and `readyVersion` merged into thumbnail loaders to prevent pop-in/flicker.
 - **Player HUD:** Center transport controls anchored at full-screen `Alignment.Center`; chapter bar docked inside bottom `Column` above seek bar with `10.dp` spacing; dynamic subtitle lift (`sub-margin-y`) when HUD is visible.
 

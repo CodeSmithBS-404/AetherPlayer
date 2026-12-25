@@ -102,8 +102,10 @@ class V3EngineAndDspTest {
     @Test
     fun aiUpscaleGovernor_resolvesResolutionTiersAndStepsDownOnDrops() {
         val gov = AiUpscaleGovernor()
+        // Both 720p and 1080p get FSR + CAS (AI_CINEMA); 2K gets light CAS; 4K stays native OFF
         assertEquals(UpscalePreset.AI_CINEMA, gov.resolveEffectivePreset(UpscalePreset.AI_AUTO, 1280, 720))
-        assertEquals(UpscalePreset.AI_BALANCED_HD, gov.resolveEffectivePreset(UpscalePreset.AI_AUTO, 1920, 1080))
+        assertEquals(UpscalePreset.AI_CINEMA, gov.resolveEffectivePreset(UpscalePreset.AI_AUTO, 1920, 1080))
+        assertEquals(UpscalePreset.AI_BALANCED_HD, gov.resolveEffectivePreset(UpscalePreset.AI_AUTO, 2560, 1440))
         assertEquals(UpscalePreset.OFF, gov.resolveEffectivePreset(UpscalePreset.AI_AUTO, 3840, 2160))
 
         // No drops -> no step down

@@ -82,6 +82,16 @@ enum class UpscalePreset(
     AI_AUTO("AI Auto (Smart Governor)", "Adapts shader tier to resolution & live FPS", "Auto", 3),
 }
 
+enum class UpscaleStrength(
+    val label: String,
+    val casSharpness: Float,
+    val fsrSharpness: Float,
+) {
+    BALANCED("Balanced", 0.45f, 0.65f),
+    SHARP("Sharp", 0.72f, 0.85f),
+    ULTRA("Ultra", 0.92f, 1.00f),
+}
+
 enum class AudioDspPreset(
     val label: String,
     val subtitle: String,
@@ -417,6 +427,7 @@ data class AppSettings(
     val defaultOrientation: DefaultOrientation = DefaultOrientation.AUTO_BY_RATIO,
     val videoQualityMode: VideoQualityMode = VideoQualityMode.BATTERY_SAVER,
     val upscalePreset: UpscalePreset = UpscalePreset.OFF,
+    val upscaleStrength: UpscaleStrength = UpscaleStrength.BALANCED,
     val ambientModeEnabled: Boolean = false,
     val renderProfile: String = "auto",
     val debandEnabled: Boolean = true,

@@ -95,6 +95,7 @@ import com.aether.player.core.model.ChapterInfo
 import com.aether.player.core.model.ScreenLockMode
 import com.aether.player.core.model.SubtitleFont
 import com.aether.player.core.model.UpscalePreset
+import com.aether.player.core.model.UpscaleStrength
 import com.aether.player.core.model.VideoEqState
 import com.aether.player.core.model.VideoInfoSnapshot
 import com.aether.player.core.model.VideoItem
@@ -610,6 +611,7 @@ fun SubtitleSuiteSheet(
 fun VideoUpscaleSheet(
     state: PlayerUiState,
     onSelectUpscalePreset: (UpscalePreset) -> Unit,
+    onSelectUpscaleStrength: (UpscaleStrength) -> Unit = {},
     onToggleCompareBypass: () -> Unit,
     onSetCompareBypass: (Boolean) -> Unit = {},
     onToggleDeband: () -> Unit,
@@ -667,6 +669,35 @@ fun VideoUpscaleSheet(
                     "Smart Governor active → ${state.effectiveUpscalePreset.label}",
                     style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary),
                 )
+            }
+
+            // Sharpness / Upscale Strength selector (Balanced / Sharp / Ultra)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "Upscale Strength",
+                    style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    UpscaleStrength.entries.forEach { strength ->
+                        val selected = state.upscaleStrength == strength
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectUpscaleStrength(strength) },
+                            label = {
+                                Text(
+                                    strength.label,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
 
             UpscalePreset.entries.forEach { preset ->

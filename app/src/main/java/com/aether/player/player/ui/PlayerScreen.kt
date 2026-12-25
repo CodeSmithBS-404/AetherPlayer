@@ -500,12 +500,12 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // Solid #000000 curtain over SurfaceView until first video frame is ready (and during entry/exit)
-        // to eliminate harsh cuts, stretched frames, or green/black flashes on launch & episode switch
+        // Solid #000000 curtain held for 160 ms until re-attached SurfaceView renders its first frame
+        // to eliminate flashes or hard cuts on launch, unlock return, and episode switch
         AnimatedVisibility(
             visible = !showScreen || (!state.isAudioOnly && !state.firstFrameRendered),
             enter = fadeIn(tween(140)),
-            exit = fadeOut(tween(220)),
+            exit = fadeOut(tween(160)),
         ) {
             Box(modifier = Modifier.fillMaxSize().background(OledBlack))
         }
@@ -601,6 +601,9 @@ fun PlayerScreen(
                 onSearchOnlineSubs = viewModel::searchOnlineSubtitles,
                 onDownloadOnlineSub = viewModel::downloadAndApplyOnlineSubtitle,
                 onSelectUpscalePreset = viewModel::setUpscalePreset,
+                onSelectUpscaleStrength = viewModel::setUpscaleStrength,
+                onJumpToChapter = viewModel::jumpToChapter,
+                onSeekDragStateChanged = viewModel::onSeekDragStateChanged,
                 onToggleCompareBypass = viewModel::toggleCompareBypass,
                 onSetCompareBypass = viewModel::setCompareBypass,
                 onToggleDeband = viewModel::toggleDeband,

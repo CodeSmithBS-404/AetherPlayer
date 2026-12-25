@@ -4,7 +4,10 @@ import com.aether.player.core.model.UpscalePreset
 
 /**
  * Smart GPU AI Super-Resolution Governor:
- * - Maps [UpscalePreset.AI_AUTO] to the optimal shader tier from source vs screen resolution.
+ * - Maps [UpscalePreset.AI_AUTO] to the optimal shader tier from source vs screen resolution:
+ *   - `<= 1080p` (720p & 1080p): [UpscalePreset.AI_CINEMA] (`FSR + CAS` super-resolution)
+ *   - `1440p` (2K): [UpscalePreset.AI_BALANCED_HD] (crisp `CAS` + `ewa_lanczossharp`)
+ *   - `>= 2160p` (4K): [UpscalePreset.OFF] (native hardware decode + `tone-mapping=hable`)
  * - Tracks rolling 3-second dropped-frame counts to step down automatically if GPU/thermals throttle.
  */
 class AiUpscaleGovernor {
@@ -29,9 +32,9 @@ class AiUpscaleGovernor {
     ): UpscalePreset {
         val base = when (requested) {
             UpscalePreset.AI_AUTO -> when {
-                sourceHeight >= 1440 || sourceWidth >= 2560 -> UpscalePreset.OFF // Native 2K/4K uses hwdec + tone-mapping + spline36
-                sourceHeight in 1..720 || sourceWidth in 1..1280 -> UpscalePreset.AI_CINEMA // <=720p: FSR + CAS
-                else -> UpscalePreset.AI_BALANCED_HD // 721p-1080p: CAS + spline36
+                sourceHeight >= 2160 || sourceWidth >= 3840 -> UpscalePreset.OFF // Native 4K stays locked at full FPS
+                sourceHeight >= 1440 || sourceWidth >= 2560 -> UpscalePreset.AI_BALANCED_HD // 2K: light CAS
+                else -> UpscalePreset.AI_CINEMA // 720p & 1080p: FSR + CAS super-resolution
             }
             else -> requested
         }

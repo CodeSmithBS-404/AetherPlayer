@@ -584,7 +584,7 @@ private fun LibraryContentPane(
             state = activeListState,
             reverseLayout = false,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = if (hasFab) 96.dp else 12.dp),
+            contentPadding = PaddingValues(bottom = 84.dp),
             verticalArrangement = Arrangement.spacedBy(if (isGridView) 12.dp else 10.dp),
         ) {
             if (subViewTitle == null && state.searchQuery.isBlank() && state.continueWatching.isNotEmpty()) {
