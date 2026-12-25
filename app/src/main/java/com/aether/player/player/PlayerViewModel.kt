@@ -79,6 +79,7 @@ data class PlayerUiState(
     val autoBgForSession: Boolean = false,
     val isPaused: Boolean = false,
     val isBuffering: Boolean = false,
+    val isLoading: Boolean = true,
     val firstFrameRendered: Boolean = false,
     val isHudVisible: Boolean = true,
     val requestedOrientationDecision: OrientationDecision? = null,
@@ -86,7 +87,7 @@ data class PlayerUiState(
     val durationSec: Double = 0.0,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
-    val hwdecLabel: String = "SW",
+    val hwdecLabel: String = "",
     val fps: Double = 0.0,
     val aspectMode: AspectMode = AspectMode.FIT,
     val screenLockMode: ScreenLockMode = ScreenLockMode.NONE,
@@ -136,6 +137,7 @@ data class PlayerUiState(
     val decoderBadge: String
         get() {
             if (isAudioOnly) return "AUDIO"
+            if (isLoading || hwdecLabel.isBlank()) return ""
             val mode = if (hwdecLabel.startsWith("mediacodec")) "HW" else "SW"
             val up = when (effectiveUpscalePreset) {
                 UpscalePreset.OFF -> ""
@@ -319,7 +321,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val latestSettings = runCatching { prefs.settings.first() }.getOrDefault(currentSettings)
             val videoItem = repo.getVideoByKey(mediaKey)
             val savedState = repo.getPlaybackState(mediaKey)
-            val startSec = (savedState?.positionMs ?: 0L) / 1000.0
+            val rawStartSec = (savedState?.positionMs ?: 0L) / 1000.0
+            val startSec = if (rawStartSec > 5.0) rawStartSec else 0.0
             val savedAspect = AspectMode.entries.firstOrNull { it.name == savedState?.aspectMode } ?: AspectMode.FIT
 
             val audioOnly = videoItem?.isAudioOnly
@@ -379,6 +382,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     filePath = videoItem?.filePath.orEmpty(),
                     formattedFileSize = videoItem?.formattedSize.orEmpty(),
                     isAudioOnly = audioOnly,
+                    isLoading = !audioOnly,
+                    hwdecLabel = "",
                     firstFrameRendered = audioOnly,
                     isManualBgPlayArmed = false,
                     autoBgForSession = false,
@@ -410,6 +415,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
             engine.resetVideoTrackAuto()
             engine.ensureAudioFocus(audioOnly)
+            if (!audioOnly) engine.setSubVisibility(false)
             applySubMarginForHud(_uiState.value.isHudVisible && _uiState.value.screenLockMode == ScreenLockMode.NONE)
             val targetUri = videoItem?.contentUri ?: uri
             AetherPlaybackEngine.markMediaLoaded(targetUri, mediaKey)
@@ -542,7 +548,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             engine.hwdecCurrentFlow().filterNotNull().distinctUntilChanged().collect { hw ->
-                _uiState.update { it.copy(hwdecLabel = hw.ifBlank { "SW" }) }
+                if (hw.isNotBlank()) {
+                    _uiState.update { it.copy(hwdecLabel = hw) }
+                }
             }
         }
 
@@ -640,7 +648,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 when (event) {
                     is MpvPlayerEvent.FileLoaded -> {
                         engine.markFileLoaded()
-                        viewModelScope.launch(Dispatchers.IO) { engine.logHwdecCurrentOnFileLoaded() }
+                        viewModelScope.launch(Dispatchers.IO) {
+                            val settledHw = engine.logHwdecCurrentOnFileLoaded()
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    hwdecLabel = settledHw.ifBlank { it.hwdecLabel },
+                                )
+                            }
+                        }
                         // Reset `start` to "none" immediately after loading so subsequent reloads/seeks never jump
                         engine.resetStartProperty()
                         if (applySavedTracksOnLoad) {
@@ -685,8 +701,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                             startStallWatchdog()
                             scheduleFirstFrameFallbackReveal()
                         } else {
-                            engine.rampEntryVolumeToTarget(150L)
-                            _uiState.update { it.copy(firstFrameRendered = true) }
+                            revealFirstFrame()
                         }
                     }
 
@@ -717,14 +732,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         if (holdRemaining > 0L && !_uiState.value.firstFrameRendered) {
                             firstFrameRevealJob = viewModelScope.launch {
                                 delay(holdRemaining)
-                                engine.rampEntryVolumeToTarget(150L)
-                                _uiState.update { it.copy(firstFrameRendered = true) }
+                                revealFirstFrame()
                             }
                         } else {
-                            engine.rampEntryVolumeToTarget(150L)
-                            if (!_uiState.value.firstFrameRendered) {
-                                _uiState.update { it.copy(firstFrameRendered = true) }
-                            }
+                            revealFirstFrame()
                         }
                     }
 
@@ -807,7 +818,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun playVideoFromQueue(video: VideoItem) {
         persistPlaybackState()
-        _uiState.update { it.copy(firstFrameRendered = false) }
+        _uiState.update { it.copy(firstFrameRendered = false, isLoading = true, hwdecLabel = "") }
         loadedKey = null
         loadMedia(video.mediaKey, video.contentUri, video.cleanTitle.ifBlank { video.title })
     }
@@ -923,12 +934,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             positionObserverJob = viewModelScope.launch {
                 engine.positionFlow().filterNotNull().collect { pos ->
                     engine.updateObservedPosition(pos)
-                    if (pos > 0.0 && !_uiState.value.firstFrameRendered &&
+                    if (pos > 0.0 && !_uiState.value.firstFrameRendered && !_uiState.value.isLoading &&
+                        (_uiState.value.isAudioOnly || activeSurface?.isValid == true) &&
                         android.os.SystemClock.elapsedRealtime() >= surfaceCurtainHoldUntilMs
                     ) {
                         firstFrameRevealJob?.cancel()
-                        engine.rampEntryVolumeToTarget(150L)
-                        _uiState.update { it.copy(firstFrameRendered = true) }
+                        revealFirstFrame()
                     }
                     if (!isUserDraggingSeekBar && android.os.SystemClock.elapsedRealtime() >= seekLockUntilMs) {
                         _positionSec.value = pos
@@ -979,14 +990,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (next != null) { seekTo(next.startSeconds); showToast("Skipped ${current.title}") }
     }
 
+    private fun revealFirstFrame() {
+        if (!_uiState.value.isAudioOnly && activeSurface?.isValid != true) return
+        engine.setSubVisibility(true)
+        engine.rampEntryVolumeToTarget(150L)
+        if (!_uiState.value.firstFrameRendered || _uiState.value.isLoading) {
+            _uiState.update { it.copy(firstFrameRendered = true, isLoading = false) }
+        }
+    }
+
     private fun scheduleFirstFrameFallbackReveal(delayMs: Long = 450L) {
         firstFrameRevealJob?.cancel()
         firstFrameRevealJob = viewModelScope.launch {
             delay(delayMs)
-            engine.rampEntryVolumeToTarget(150L)
-            if (!_uiState.value.firstFrameRendered && activeSurface?.isValid == true) {
-                _uiState.update { it.copy(firstFrameRendered = true) }
-            }
+            revealFirstFrame()
         }
     }
 
@@ -1002,14 +1019,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
+        if (!_uiState.value.isAudioOnly) {
+            // Hide subtitles temporarily so they never float over the #000000 curtain during resume/rotation
+            engine.setSubVisibility(false)
+        }
         engine.attachSurface(surface, width, height)
         applySubMarginForHud(_uiState.value.isHudVisible && _uiState.value.screenLockMode == ScreenLockMode.NONE)
         if (_uiState.value.fps > 0.0) {
             engine.applyDisplayFrameRate(surface, _uiState.value.fps, _uiState.value.settings.autoMatchFrameRate)
         }
         if (!_uiState.value.isAudioOnly) {
-            // Hold the #000000 curtain for at least 160 ms until the re-attached SurfaceView renders its first frame
-            surfaceCurtainHoldUntilMs = android.os.SystemClock.elapsedRealtime() + 160L
+            // Hold the #000000 curtain for at least 180 ms until orientation settles and the surface renders
+            surfaceCurtainHoldUntilMs = android.os.SystemClock.elapsedRealtime() + 180L
             _uiState.update { it.copy(firstFrameRendered = false) }
             scheduleFirstFrameFallbackReveal(delayMs = if (_uiState.value.isPaused) 240L else 420L)
         }
@@ -1298,6 +1319,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (cur < list.lastIndex) {
             val target = list[cur + 1]
             val safe = target.startSeconds.coerceIn(0.0, _uiState.value.durationSec.coerceAtLeast(target.startSeconds))
+            val pausedNow = _uiState.value.isPaused
             lastChapterSkipElapsedMs = android.os.SystemClock.elapsedRealtime()
             seekLockUntilMs = 0L
             isUserDraggingSeekBar = false
@@ -1310,7 +1332,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             viewModelScope.launch(Dispatchers.IO) {
-                engine.skipToNextChapter(currentChapterIndex = cur, chapterCount = list.size, targetStartSec = safe)
+                engine.skipToNextChapter(currentChapterIndex = cur, chapterCount = list.size, targetStartSec = safe, isPaused = pausedNow)
             }
             showToast(target.title)
             scheduleAutoHide()
@@ -1324,6 +1346,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val list = _uiState.value.chapters
         if (list.isEmpty()) return
         val cur = _uiState.value.currentChapterIndex.coerceAtLeast(0)
+        val pausedNow = _uiState.value.isPaused
         if (cur > 0) {
             val target = list[cur - 1]
             val safe = target.startSeconds.coerceIn(0.0, _uiState.value.durationSec.coerceAtLeast(target.startSeconds))
@@ -1339,7 +1362,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             viewModelScope.launch(Dispatchers.IO) {
-                engine.skipToPreviousChapter(currentChapterIndex = cur, targetStartSec = safe)
+                engine.skipToPreviousChapter(currentChapterIndex = cur, targetStartSec = safe, isPaused = pausedNow)
             }
             showToast(target.title)
             scheduleAutoHide()
@@ -1358,7 +1381,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 viewModelScope.launch(Dispatchers.IO) {
-                    engine.skipToPreviousChapter(currentChapterIndex = 0, currentPositionSec = pos)
+                    engine.skipToPreviousChapter(currentChapterIndex = 0, currentPositionSec = pos, isPaused = pausedNow)
                 }
                 showToast(list.first().title)
                 scheduleAutoHide()
@@ -1370,6 +1393,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun jumpToChapter(chapter: ChapterInfo) {
         val safe = chapter.startSeconds.coerceIn(0.0, _uiState.value.durationSec.coerceAtLeast(chapter.startSeconds))
+        val pausedNow = _uiState.value.isPaused
         lastChapterSkipElapsedMs = android.os.SystemClock.elapsedRealtime()
         engine.markChapterSkip()
         // Never let a stale seekLockUntilMs or isSeeking guard freeze the scrubber on chapter jump
@@ -1384,7 +1408,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
-            engine.seekExactNow(safe)
+            engine.seekChapterTarget(safe, isPaused = pausedNow)
         }
         showToast(chapter.title)
         scheduleAutoHide()

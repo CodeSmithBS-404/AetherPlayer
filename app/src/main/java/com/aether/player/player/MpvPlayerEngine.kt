@@ -481,47 +481,14 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     fun isInChapterSkipGrace(graceMs: Long = 3000L): Boolean =
         lastChapterSkipAtMs > 0L && (SystemClock.elapsedRealtime() - lastChapterSkipAtMs) < graceMs
 
-    /** Non-looping forward chapter skip; returns true if a jump was issued. */
-    fun skipToNextChapter(currentChapterIndex: Int, chapterCount: Int, targetStartSec: Double? = null): Boolean {
-        if (chapterCount <= 1 || currentChapterIndex >= chapterCount - 1) return false
-        markChapterSkip()
-        if (targetStartSec != null) {
-            seekExactNow(targetStartSec)
-        } else {
-            withLiveEngine { it.command(arrayOf("add", "chapter", "1")) }
-        }
-        return true
-    }
-
-    /** Non-looping backward chapter skip (restarts at 0.0 if on chapter 0 past 3.0s). */
-    fun skipToPreviousChapter(
-        currentChapterIndex: Int,
-        currentPositionSec: Double = cachedPositionSec,
-        targetStartSec: Double? = null,
-    ): Boolean {
-        if (currentChapterIndex <= 0) {
-            if (currentPositionSec > 3.0) {
-                markChapterSkip()
-                seekExactNow(0.0)
-                return true
-            }
-            return false
-        }
-        markChapterSkip()
-        if (targetStartSec != null) {
-            seekExactNow(targetStartSec)
-        } else {
-            withLiveEngine { it.command(arrayOf("add", "chapter", "-1")) }
-        }
-        return true
-    }
-
-    /** Logs `hwdec-current` once per loaded file under tag `AetherPlaybackEngine`. */
-    fun logHwdecCurrentOnFileLoaded() {
-        if (hwdecLoggedForCurrentMedia) return
+    /** Logs `hwdec-current` once per loaded file under tag `AetherPlaybackEngine` and returns it. */
+    fun logHwdecCurrentOnFileLoaded(): String {
         val hw = withLiveEngine { it.getPropertyString("hwdec-current") }.orEmpty().ifBlank { "no" }
-        hwdecLoggedForCurrentMedia = true
-        Log.i("AetherPlaybackEngine", "file-loaded hwdec-current=$hw")
+        if (!hwdecLoggedForCurrentMedia) {
+            hwdecLoggedForCurrentMedia = true
+            Log.i("AetherPlaybackEngine", "file-loaded hwdec-current=$hw")
+        }
+        return hw
     }
 
     /** Steps down decoder only when genuinely frozen (never during seeks or chapter skips). */
@@ -549,6 +516,66 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         }
         Log.w("AetherPlaybackEngine", "Stall watchdog stepped hwdec from '$currentHw' down to '$target'")
         target
+    }
+
+    /** Non-looping forward chapter skip; forces immediate keyframe render when paused. */
+    fun skipToNextChapter(
+        currentChapterIndex: Int,
+        chapterCount: Int,
+        targetStartSec: Double? = null,
+        isPaused: Boolean = cachedPaused,
+    ): Boolean {
+        if (chapterCount <= 1 || currentChapterIndex >= chapterCount - 1) return false
+        markChapterSkip()
+        if (targetStartSec != null) {
+            seekChapterTarget(targetStartSec, isPaused)
+        } else {
+            withLiveEngine { instance ->
+                instance.command(arrayOf("add", "chapter", "1"))
+                if (isPaused) instance.command(arrayOf("frame-step"))
+            }
+        }
+        return true
+    }
+
+    /** Non-looping backward chapter skip (restarts at 0.0 if on chapter 0 past 3.0s). */
+    fun skipToPreviousChapter(
+        currentChapterIndex: Int,
+        currentPositionSec: Double = cachedPositionSec,
+        targetStartSec: Double? = null,
+        isPaused: Boolean = cachedPaused,
+    ): Boolean {
+        if (currentChapterIndex <= 0) {
+            if (currentPositionSec > 3.0) {
+                markChapterSkip()
+                seekChapterTarget(0.0, isPaused)
+                return true
+            }
+            return false
+        }
+        markChapterSkip()
+        if (targetStartSec != null) {
+            seekChapterTarget(targetStartSec, isPaused)
+        } else {
+            withLiveEngine { instance ->
+                instance.command(arrayOf("add", "chapter", "-1"))
+                if (isPaused) instance.command(arrayOf("frame-step"))
+            }
+        }
+        return true
+    }
+
+    /** Seeks to a chapter timestamp; when paused, uses keyframe seek + frame-step so vo=gpu paints immediately. */
+    fun seekChapterTarget(targetStartSec: Double, isPaused: Boolean = cachedPaused) {
+        val safe = targetStartSec.coerceAtLeast(0.0)
+        if (isPaused) {
+            withLiveEngine { instance ->
+                instance.command(arrayOf("seek", safe.toString(), "absolute+keyframes"))
+                instance.command(arrayOf("frame-step"))
+            }
+        } else {
+            seekExactNow(safe)
+        }
     }
 
     fun setShaderBypass(bypass: Boolean) = synchronized(lifecycleLock) {
@@ -797,6 +824,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         lastSurfaceWidth = 0
         lastSurfaceHeight = 0
         lastAppliedProps.remove("android-surface-size")
+        runCatching { setStringIfChanged(instance, "sub-visibility", "no") }
         runCatching { setStringIfChanged(instance, "vo", "null") }
         runCatching { instance.detachSurface() }
     }
@@ -809,6 +837,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         savedVideoTrackId = parseTrackId(runCatching { instance.getPropertyString("vid") }.getOrNull()) ?: 1
         zeroVideoModeActive = true
         runCatching { setStringIfChanged(instance, "vid", "no") }
+        runCatching { setStringIfChanged(instance, "sub-visibility", "no") }
         surfaceAttached = false
         pendingSurface = null
         lastSurfaceWidth = 0
@@ -871,7 +900,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
             hwdecLoggedForCurrentMedia = false
             isSeekingFlag = false
             lastChapterSkipAtMs = 0L
-            cachedPositionSec = if (startSec > 1.0) startSec else 0.0
+            cachedPositionSec = if (startSec > 5.0) startSec else 0.0
             cachedDurationSec = 0.0
             cachedEofReached = false
             cachedVideoWidth = 0
@@ -892,8 +921,8 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
                 cachedVolume = currentBoostVolume
                 instance.setPropertyInt("volume", currentBoostVolume)
             }
-            // Set start option natively BEFORE loadfile so libmpv decodes directly at saved timestamp with zero jump
-            if (startSec > 1.0) {
+            // Only apply resume offset when > 5.0s so new/barely-started videos start cleanly at 0:00
+            if (startSec > 5.0) {
                 instance.setOptionString("start", String.format(Locale.US, "+%.2f", startSec))
                 instance.command(arrayOf("loadfile", targetUri, "replace"))
             } else {
@@ -1381,6 +1410,15 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         val instance = if (isInitializedFlag.get() && !isDestroyedFlag.get()) mpv else null
         if (instance == null) return@synchronized
         runCatching { setIntIfChanged(instance, "sub-margin-y", marginPx.coerceIn(16, 260)) }
+    }
+
+    /** Temporarily hides or shows subtitles (e.g. during black curtain / surface re-attach). */
+    fun setSubVisibility(visible: Boolean) {
+        withLiveEngine { instance ->
+            synchronized(lifecycleLock) {
+                runCatching { setStringIfChanged(instance, "sub-visibility", if (visible) "yes" else "no") }
+            }
+        }
     }
 
     fun getVideoInfoSnapshot(rawFilename: String, filePath: String, formattedSize: String): VideoInfoSnapshot {

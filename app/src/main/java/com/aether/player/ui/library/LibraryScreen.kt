@@ -17,6 +17,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -328,23 +337,42 @@ fun LibraryScreen(
             containerColor = bgColor,
             floatingActionButton = {
                 val resumeTarget = state.continueWatching.firstOrNull() ?: state.videos.firstOrNull()
-                if (bottomTab == BottomNavTab.LIBRARY && !inSubView && resumeTarget != null && !audioState.isExpanded) {
-                    FloatingActionButton(
-                        onClick = {
-                            AudioQueueManager.setVideoPlaylist(state.videos)
-                            PlayerActivity.launchVideo(context, resumeTarget)
-                        },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = Color(0xFF040A10),
-                        shape = CircleShape,
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, "Quick Resume", modifier = Modifier.size(28.dp))
+                val showPlayFab = bottomTab == BottomNavTab.LIBRARY &&
+                    !inSubView &&
+                    resumeTarget != null &&
+                    !audioState.isExpanded &&
+                    !showMiniPlayer
+                AnimatedVisibility(
+                    visible = showPlayFab,
+                    enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                        scaleIn(initialScale = 0.85f, animationSpec = tween(200, easing = FastOutSlowInEasing)),
+                    exit = fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                        scaleOut(targetScale = 0.85f, animationSpec = tween(180, easing = FastOutSlowInEasing)),
+                ) {
+                    if (resumeTarget != null) {
+                        FloatingActionButton(
+                            onClick = {
+                                AudioQueueManager.setVideoPlaylist(state.videos)
+                                PlayerActivity.launchVideo(context, resumeTarget)
+                            },
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = Color(0xFF040A10),
+                            shape = CircleShape,
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, "Quick Resume", modifier = Modifier.size(28.dp))
+                        }
                     }
                 }
             },
             bottomBar = {
                 Column(modifier = Modifier.fillMaxWidth().background(Color.Transparent).navigationBarsPadding()) {
-                    if (showMiniPlayer) {
+                    AnimatedVisibility(
+                        visible = showMiniPlayer,
+                        enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                            expandVertically(tween(200, easing = FastOutSlowInEasing)),
+                        exit = fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                            shrinkVertically(tween(180, easing = FastOutSlowInEasing)),
+                    ) {
                         AudioMiniPlayerBar()
                     }
                     // Modern Floating Pill Bottom Navigation

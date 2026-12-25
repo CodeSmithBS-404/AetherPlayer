@@ -2,6 +2,7 @@ package com.aether.player.player.ui
 
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
@@ -199,7 +202,12 @@ fun PlayerHud(
         }
     }
 
-    AnimatedVisibility(visible = state.skipChapterPrompt != null && state.screenLockMode == ScreenLockMode.NONE, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+    AnimatedVisibility(
+        visible = state.skipChapterPrompt != null && state.screenLockMode == ScreenLockMode.NONE,
+        enter = fadeIn(tween(200, easing = FastOutSlowInEasing)),
+        exit = fadeOut(tween(180, easing = FastOutSlowInEasing)),
+        modifier = Modifier.fillMaxSize(),
+    ) {
         state.skipChapterPrompt?.let { chapter ->
             Box(modifier = Modifier.fillMaxSize().navigationBarsPadding().padding(end = 18.dp, bottom = 148.dp), contentAlignment = Alignment.BottomEnd) {
                 Row(
@@ -214,7 +222,12 @@ fun PlayerHud(
         }
     }
 
-    AnimatedVisibility(visible = state.upNextVideo != null && state.screenLockMode == ScreenLockMode.NONE, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+    AnimatedVisibility(
+        visible = state.upNextVideo != null && state.screenLockMode == ScreenLockMode.NONE,
+        enter = fadeIn(tween(200, easing = FastOutSlowInEasing)),
+        exit = fadeOut(tween(180, easing = FastOutSlowInEasing)),
+        modifier = Modifier.fillMaxSize(),
+    ) {
         state.upNextVideo?.let { next ->
             Box(modifier = Modifier.fillMaxSize().navigationBarsPadding().padding(18.dp), contentAlignment = Alignment.BottomEnd) {
                 Column(
@@ -233,7 +246,11 @@ fun PlayerHud(
     }
 
     if (state.screenLockMode != ScreenLockMode.NONE) {
-        AnimatedVisibility(visible = state.isHudVisible, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(
+            visible = state.isHudVisible,
+            enter = fadeIn(tween(200, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(180, easing = FastOutSlowInEasing)),
+        ) {
             Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout)).padding(horizontal = 24.dp, vertical = 20.dp), contentAlignment = Alignment.TopStart) {
                 GlassPill {
                     Row(
@@ -255,8 +272,8 @@ fun PlayerHud(
 
     AnimatedVisibility(
         visible = state.isHudVisible,
-        enter = fadeIn(tween(200)),
-        exit = fadeOut(tween(200)),
+        enter = fadeIn(tween(200, easing = FastOutSlowInEasing)),
+        exit = fadeOut(tween(200, easing = FastOutSlowInEasing)),
         modifier = Modifier.fillMaxSize(),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -331,8 +348,8 @@ fun PlayerHud(
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .animateEnterExit(
-                            enter = slideInVertically(tween(200)) { -slideOffsetPx },
-                            exit = slideOutVertically(tween(200)) { -slideOffsetPx },
+                            enter = slideInVertically(tween(200, easing = FastOutSlowInEasing)) { -slideOffsetPx },
+                            exit = slideOutVertically(tween(200, easing = FastOutSlowInEasing)) { -slideOffsetPx },
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -359,16 +376,22 @@ fun PlayerHud(
                         }
                     }
 
-                    // Pill 2: [• HW • 24fps]
-                    GlassPill(modifier = Modifier.clickable { onOpenSheet(PlayerSheet.INFO) }) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            val isHw = state.hwdecLabel.startsWith("mediacodec")
-                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (isHw) MaterialTheme.colorScheme.primary else Color(0xFFF59E0B)))
-                            Text(state.decoderBadge, style = MaterialTheme.typography.labelSmall.copy(color = Color.White, fontSize = 10.5.sp), maxLines = 1, softWrap = false)
+                    // Pill 2: [• HW • 24fps] — hidden during startup until hwdec-current settles (no SW flash)
+                    AnimatedVisibility(
+                        visible = state.isAudioOnly || (!state.isLoading && state.decoderBadge.isNotEmpty()),
+                        enter = fadeIn(tween(200, easing = FastOutSlowInEasing)),
+                        exit = fadeOut(tween(180, easing = FastOutSlowInEasing)),
+                    ) {
+                        GlassPill(modifier = Modifier.clickable { onOpenSheet(PlayerSheet.INFO) }) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                val isHw = state.hwdecLabel.startsWith("mediacodec")
+                                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (isHw) MaterialTheme.colorScheme.primary else Color(0xFFF59E0B)))
+                                Text(state.decoderBadge, style = MaterialTheme.typography.labelSmall.copy(color = Color.White, fontSize = 10.5.sp), maxLines = 1, softWrap = false)
+                            }
                         }
                     }
 
@@ -411,8 +434,8 @@ fun PlayerHud(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .animateEnterExit(
-                            enter = slideInVertically(tween(200)) { slideOffsetPx },
-                            exit = slideOutVertically(tween(200)) { slideOffsetPx },
+                            enter = slideInVertically(tween(200, easing = FastOutSlowInEasing)) { slideOffsetPx },
+                            exit = slideOutVertically(tween(200, easing = FastOutSlowInEasing)) { slideOffsetPx },
                         ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -574,14 +597,14 @@ fun PlayerHud(
     // Transient chapter/status feedback pill positioned cleanly just below the top bar
     AnimatedVisibility(
         visible = state.toastMessage != null,
-        enter = fadeIn(tween(200)),
-        exit = fadeOut(tween(200)),
+        enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
+        exit = fadeOut(tween(180, easing = FastOutSlowInEasing)),
         modifier = Modifier.fillMaxSize(),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout))
+                .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top))
                 .padding(top = 66.dp),
             contentAlignment = Alignment.TopCenter,
         ) {

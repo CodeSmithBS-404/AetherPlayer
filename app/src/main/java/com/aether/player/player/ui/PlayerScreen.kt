@@ -18,6 +18,7 @@ import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -144,12 +145,12 @@ fun PlayerScreen(
     val showScreen = hasEntered && !isExiting
     val screenAlpha by animateFloatAsState(
         targetValue = if (showScreen) 1f else 0f,
-        animationSpec = tween(durationMillis = if (isExiting) 200 else 240),
+        animationSpec = tween(durationMillis = if (isExiting) 200 else 220, easing = FastOutSlowInEasing),
         label = "player_screen_alpha",
     )
     val screenScale by animateFloatAsState(
         targetValue = if (showScreen) 1f else 0.96f,
-        animationSpec = tween(durationMillis = if (isExiting) 200 else 240),
+        animationSpec = tween(durationMillis = if (isExiting) 200 else 220, easing = FastOutSlowInEasing),
         label = "player_screen_scale",
     )
 
@@ -500,12 +501,12 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // Solid #000000 curtain held for 160 ms until re-attached SurfaceView renders its first frame
-        // to eliminate flashes or hard cuts on launch, unlock return, and episode switch
+        // Solid #000000 curtain held for 180 ms until orientation settles and SurfaceView renders its first frame
+        // to eliminate black flashes, rotation twists, or floating subtitles on launch and background resume
         AnimatedVisibility(
             visible = !showScreen || (!state.isAudioOnly && !state.firstFrameRendered),
-            enter = fadeIn(tween(140)),
-            exit = fadeOut(tween(160)),
+            enter = fadeIn(tween(140, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(180, easing = FastOutSlowInEasing)),
         ) {
             Box(modifier = Modifier.fillMaxSize().background(OledBlack))
         }
@@ -529,8 +530,8 @@ fun PlayerScreen(
         // Animated Double-Tap Seek Ripples (Left / Right curved zones)
         AnimatedVisibility(
             visible = doubleTapSide == -1,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(180, easing = FastOutSlowInEasing)),
             modifier = Modifier.align(Alignment.CenterStart).fillMaxWidth(0.38f).fillMaxHeight(),
         ) {
             Box(
@@ -545,8 +546,8 @@ fun PlayerScreen(
         }
         AnimatedVisibility(
             visible = doubleTapSide == 1,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(180, easing = FastOutSlowInEasing)),
             modifier = Modifier.align(Alignment.CenterEnd).fillMaxWidth(0.38f).fillMaxHeight(),
         ) {
             Box(
