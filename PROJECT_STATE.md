@@ -1,7 +1,7 @@
 # AetherPlayer — Project State
 
 **Last Updated:** 2026-12-25  
-**Current Version:** `2.8.6` (`versionCode = 114`)  
+**Current Version:** `2.8.7` (`versionCode = 115`)  
 **Canonical Application ID:** `com.codesmith.aetherplayer` (must remain unchanged across all builds to preserve in-place updates, permissions, and watch history)  
 **Namespace:** `com.aether.player`  
 **SDK Targets:** `minSdk = 26`, `compileSdk = 37` (minor 2), `targetSdk = 37`
@@ -65,10 +65,11 @@
 ---
 
 ## 5. Build, Persistent Signing & GitHub Releases
-- **Canonical Versioning:** Single source of truth in `app/build.gradle.kts` (`versionCode = 114`, `versionName = "2.8.6"`). No `GITHUB_RUN_NUMBER` / `v2.2.x` overrides.
+- **Canonical Versioning:** Single source of truth in `app/build.gradle.kts` (`versionCode = 115`, `versionName = "2.8.7"`). No `GITHUB_RUN_NUMBER` / `v2.2.x` overrides.
 - **Signing (`signingConfigs.release`):** Reads `KEYSTORE_PATH`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` from environment variables (with backward-compatible fallback to `RELEASE_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`, and deterministic `app/aether-sideload.jks` fallback for local/unconfigured builds).
 - **CI Workflow (`.github/workflows/build-apk.yml`):**
   - Triggers releases strictly on `v*` tag pushes (plus manual `workflow_dispatch`) so regular `main` commits do not create duplicate releases.
+  - Fails fast right after checkout if a pushed tag (`GITHUB_REF_NAME`) does not match `v${VERSION_NAME}` parsed from `app/build.gradle.kts`.
   - Decodes persistent keystore from `secrets.KEYSTORE_BASE64` (fallback `secrets.SIGNING_KEYSTORE_BASE64`).
   - Runs `./gradlew testDebugUnitTest --stacktrace` and `./gradlew assembleRelease --stacktrace`.
   - Reads `versionCode`/`versionName` directly from `app/build.gradle.kts`.

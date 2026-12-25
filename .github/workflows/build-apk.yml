@@ -21,6 +21,27 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Read Version from app/build.gradle.kts & Verify Tag Match
+        run: |
+          VERSION_CODE="$(grep -E '^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*[0-9]+' app/build.gradle.kts | head -n1 | sed -E 's/.*=[[:space:]]*([0-9]+).*/\1/')"
+          VERSION_NAME="$(grep -E '^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then
+            echo "Failed to read versionCode/versionName from app/build.gradle.kts" >&2
+            exit 1
+          fi
+          EXPECTED_TAG="v${VERSION_NAME}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "${EXPECTED_TAG}" ]; then
+            echo "Tag mismatch: pushed tag '${GITHUB_REF_NAME}' does not match app/build.gradle.kts versionName '${EXPECTED_TAG}' (versionCode=${VERSION_CODE}). Bump app/build.gradle.kts before tagging." >&2
+            exit 1
+          fi
+          APK_NAME="AetherPlayer-v${VERSION_NAME}-release.apk"
+          echo "Verified version: ${EXPECTED_TAG} (versionCode=${VERSION_CODE}, asset=${APK_NAME})"
+          {
+            echo "VERSION_CODE=$VERSION_CODE"
+            echo "VERSION_NAME=$VERSION_NAME"
+            echo "APK_NAME=$APK_NAME"
+          } >> "$GITHUB_ENV"
+
       - name: Set up JDK 21 (Temurin)
         uses: actions/setup-java@v4
         with:
@@ -71,23 +92,11 @@ jobs:
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --stacktrace
 
-      - name: Read Version from app/build.gradle.kts & Prepare Versioned APK
+      - name: Prepare Versioned Release APK
         run: |
-          VERSION_CODE="$(grep -E '^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*[0-9]+' app/build.gradle.kts | head -n1 | sed -E 's/.*=[[:space:]]*([0-9]+).*/\1/')"
-          VERSION_NAME="$(grep -E '^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
-          if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then
-            echo "Failed to read versionCode/versionName from app/build.gradle.kts" >&2
-            exit 1
-          fi
-          APK_NAME="AetherPlayer-v${VERSION_NAME}-release.apk"
           test -f app/build/outputs/apk/release/app-release.apk
           cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
           ls -lh "$APK_NAME"
-          {
-            echo "VERSION_CODE=$VERSION_CODE"
-            echo "VERSION_NAME=$VERSION_NAME"
-            echo "APK_NAME=$APK_NAME"
-          } >> "$GITHUB_ENV"
 
       - name: Publish Versioned Release APK via native gh CLI
         env:
