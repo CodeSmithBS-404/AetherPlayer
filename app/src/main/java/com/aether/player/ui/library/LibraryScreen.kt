@@ -127,6 +127,7 @@ import com.aether.player.core.model.SeriesGroup
 import com.aether.player.core.model.SortDirection
 import com.aether.player.core.model.VideoItem
 import com.aether.player.core.update.AppUpdater
+import com.aether.player.player.AetherEngineHost
 import com.aether.player.player.AetherPlaybackEngine
 import com.aether.player.player.AudioQueueManager
 import com.aether.player.player.PlayerActivity
@@ -210,12 +211,24 @@ fun LibraryScreen(
         )
         AetherPlaybackEngine.setBackgroundMode(true)
         AetherPlaybackEngine.updatePlaying(true)
-        val engine = AetherPlaybackEngine.getOrCreateEngine(context)
+        val engine = AetherEngineHost.engine(context)
         if (!engine.isReady) engine.initialize((context.applicationContext as AetherApplication).latestSettings)
-        engine.ensureAudioFocus(true)
+        AetherEngineHost.requestAudioFocus(context, isMusic = false)
         engine.enterZeroVideoMode()
         engine.loadFile(video.contentUri, video.filePath, video.positionMs / 1000.0, requireSurface = false)
-        com.aether.player.player.AetherPlaybackService.startBackgroundPlay(context)
+        AetherEngineHost.publishMediaState(
+            context = context,
+            mediaKey = video.mediaKey,
+            uri = video.contentUri,
+            filePathHint = video.filePath,
+            title = video.cleanTitle.ifBlank { video.title },
+            durationMs = video.durationMs,
+            positionMs = video.positionMs,
+            speed = 1f,
+            isPlaying = true,
+            isAudioOnly = false,
+            isVault = false,
+        )
         Toast.makeText(context, "Playing as background audio", Toast.LENGTH_SHORT).show()
     }
 
@@ -369,7 +382,12 @@ fun LibraryScreen(
                     AnimatedVisibility(
                         visible = showMiniPlayer,
                         enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
-                            expandVertically(tween(200, easing = FastOutSlowInEasing)),
+                            expandVertically(
+                                androidx.compose.animation.core.spring(
+                                    dampingRatio = 0.85f,
+                                    stiffness = 420f,
+                                ),
+                            ),
                         exit = fadeOut(tween(180, easing = FastOutSlowInEasing)) +
                             shrinkVertically(tween(180, easing = FastOutSlowInEasing)),
                     ) {

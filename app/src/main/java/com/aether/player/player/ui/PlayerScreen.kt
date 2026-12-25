@@ -41,11 +41,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -261,7 +261,6 @@ fun PlayerScreen(
                     ACTION_PIP_PLAY_PAUSE -> viewModel.togglePlayPause()
                     ACTION_PIP_REWIND -> viewModel.seekBy(-10.0)
                     ACTION_PIP_FORWARD -> viewModel.seekBy(10.0)
-                    AudioManager.ACTION_AUDIO_BECOMING_NOISY -> viewModel.pauseForAudioBecomingNoisy()
                 }
             }
         }
@@ -269,7 +268,6 @@ fun PlayerScreen(
             addAction(ACTION_PIP_PLAY_PAUSE)
             addAction(ACTION_PIP_REWIND)
             addAction(ACTION_PIP_FORWARD)
-            addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         }
         ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
@@ -643,6 +641,9 @@ fun PlayerScreen(
                 onSeekDragStateChanged = viewModel::onSeekDragStateChanged,
                 scrubPreviewBitmapFlow = viewModel.scrubPreviewBitmap,
                 onRequestScrubPreview = viewModel::requestScrubPreview,
+                onGenerateSmartChapters = viewModel::generateSmartChaptersNow,
+                onSplitChapterMinutes = viewModel::applyChapterIntervalMinutes,
+                onSplitChapterParts = viewModel::applyChapterParts,
                 onToggleCompareBypass = viewModel::toggleCompareBypass,
                 onSetCompareBypass = viewModel::setCompareBypass,
                 onToggleDeband = viewModel::toggleDeband,
@@ -693,7 +694,7 @@ fun PlayerScreen(
         ) {
             val isBoost = volumeDisplayPercent > 100
             val barColor = if (isBoost) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary
-            val icon = if (volumeDisplayPercent == 0) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp
+            val icon = if (volumeDisplayPercent == 0) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp
             UpperCenterThickBarOverlay(
                 label = if (isBoost) "Boost" else "Volume",
                 percentText = "$volumeDisplayPercent%",

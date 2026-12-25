@@ -1,7 +1,8 @@
 # AetherPlayer — Project State
 
 **Last Updated:** 2026-12-26  
-**Current Version:** `3.0.3` (`versionCode = 121`)  
+**Current Version:** `4.2.0` (`versionCode = 126`)  
+**Architecture:** Media3 `1.11.2` + mpv `0.42` / `libplacebo` (`dev.jdtech.mpv.MPVLib`) + C++20 + Oboe `1.11.2` (`AetherEngineHost` persistent singleton)  
 **Canonical Application ID:** `com.codesmith.aetherplayer` (must remain unchanged across all builds to preserve in-place updates, permissions, and watch history)  
 **Namespace:** `com.aether.player`  
 **SDK Targets:** `minSdk = 26`, `compileSdk = 37` (minor 2), `targetSdk = 37`
@@ -55,7 +56,36 @@
 ---
 
 ## 5. Build, ProfileInstaller, R8 & GitHub Releases
-- **Canonical Versioning:** Single source of truth in `app/build.gradle.kts` (`versionCode = 121`, `versionName = "3.0.3"`).
+- **Canonical Versioning:** Single source of truth in `app/build.gradle.kts` (`versionCode = 126`, `versionName = "4.2.0"`).
+- **mpv `0.42` + `libplacebo` Finalization (`v4.2.0`):**
+  - Confirmed zero legacy `is.xyz.mpv.MPVLib` code, zero local `.aar` files, and zero duplicate prebuilt `libmpv.so` libraries; `io.github.midasvo:libmpv:1.5.1` (`minSdk = 26`) is the sole `libmpv` artifact with `pickFirsts += "**/libc++_shared.so"` guard in `app/build.gradle.kts`.
+  - Fixed `MpvPlayerEngine.kt` initialization to match what is compiled into `libmpv-1.5.1.aar`: `gpu-context=android`, `gpu-api=opengl`, `opengl-es=yes`, `opengl-pbo=yes`, `vo=gpu-next` (`libplacebo`, automatic `vo=gpu` fallback), `tone-mapping=bt.2446a` (`hable` on `vo=gpu`), `hdr-compute-peak=no` (eliminates GLES compute-shader warnings), and `curl-enabled=no` (routes HTTP/HTTPS through FFmpeg without missing CA bundle errors).
+  - Removed obsolete `is.xyz.mpv.**` rules from `proguard-rules.pro` (keeping all `dev.jdtech.mpv.**` and `io.github.midasvo.**` rules).
+- **AndroidX Media3 `1.11.2` Migration & `libmpv`/Oboe Audit (`v4.1.0`):**
+  - Removed legacy `androidx.media:media:1.7.0` completely (zero `MediaSessionCompat` / `android.support.v4.media` code remains).
+  - Created `AetherMedia3Player.kt` (`SimpleBasePlayer`) backed directly by `AetherEngineHost`, overriding `handleSetPlayWhenReady`, `handleSeek`, `handleSetPlaybackParameters`, and `handleStop`; calls `invalidateState()` strictly on discrete `stateRevision` transitions.
+  - Upgraded `AetherMediaPlaybackService.kt` to `androidx.media3.session.MediaSessionService` with `DefaultMediaNotificationProvider` (channel `aether_media_playback`, `NOTIFICATION_ID = 4201`, `VISIBILITY_PUBLIC`), single `MediaSession`, `EXTRA_OPEN_ACTIVE_PLAYER`, `ACTION_AUDIO_BECOMING_NOISY`, playing-only `PARTIAL_WAKE_LOCK`, and `androidx.media3.session.MediaButtonReceiver` in `AndroidManifest.xml`.
+  - **`libmpv` Binary Audit (`io.github.midasvo:libmpv:1.5.1` — latest stable Maven release):**
+    - Contains **`mpv v0.42.0-dirty`**, JNI package `dev.jdtech.mpv.MPVLib`, **16 KB aligned (`0x4000`)**.
+    - Symbols present in `libmpv.so`: `gpu-next = true`, `libplacebo = true`, `vulkan = true`, `bt.2446a = true`, `lavfi = true`.
+    - Symbols **absent** in `libmpv.so`: `androidvk = false`, `vkCreateAndroidSurfaceKHR = false` (Android Vulkan surface context is not compiled into this AAR, so `vo=gpu-next` falls back to OpenGL ES `vo=gpu`; `reconcileHdrOptionsForActiveVo()` guarantees `hdr-compute-peak=no` and `tone-mapping=hable` on `vo=gpu`). Note: `libavfilter.so` string scan also showed `dynaudnorm = false` and `equalizer = false` in that specific AAR build. Kept `1.5.1` to preserve ABI/JNI compatibility.
+  - **Oboe `1.11.2` Low-Power / Offload Tuning:** Extended `nativeProbeHardwareAudioProfile()` in `aether_native_core.cpp` to return 5 metrics `[sampleRateHz, framesPerBurst, aaudioSupported, powerSavingSupported, powerSavingOffloadSupported]`. Video uses low-latency burst-tuned `audio-buffer` (`0.16–0.28s`), while audio-only playback dynamically switches to `0.35s` / `0.45s` (`PowerSaving`) / `0.55s` (`PowerSavingOffloaded`) via `MpvPlayerEngine.setAudioOnlyBufferTuning()`.
+- **Toolchain, Compose & 16 KB NDK Alignment (`v4.0.2`):**
+  - Verified latest stable toolchain: AGP `9.5.3`, Gradle `9.9.4`, Kotlin + Compose Compiler `2.5.0`, KSP `2.3.16`, Room `2.8.5`, Compose BOM `2026.12.00` (Compose `1.13.1` + Material3 `1.5.0`).
+  - SDK: `compileSdk = 37` (`minorApiLevel = 2`, with `android-37.0`, `android-37.1`, and `android-37.2` verified installed locally), `targetSdk = 37`.
+  - NDK r30 LTS (`30.0.16248370`) & CMake `4.4.5` pinned; added explicit `target_link_options(aether_native PRIVATE "-Wl,-z,max-page-size=16384")` in `app/src/main/cpp/CMakeLists.txt` alongside `-std=c++20 -O3 -ffast-math` for 16 KB page-size compliance on Android 15–17.
+  - Migrated deprecated Material3 `1.5.0` `Slider` calls in `AudioPlayerOverlay.kt` and `SettingsScreen.kt` to `SliderState`, and `Icons.Rounded.VolumeOff`/`VolumeUp` in `PlayerScreen.kt` to `Icons.AutoMirrored.Rounded.*` (zero UI/HUD layout changes).
+- **Single-Service Media Consolidation (`v4.0.1`):**
+  - Removed legacy duplicate `AetherPlaybackService` (`Media3` `MediaSessionService`, channel `aether_bg_playback_v2`, notification ID `4102`).
+  - Strictly **ONE** foreground service (`AetherMediaPlaybackService`, `exported="false"`), **ONE** `MediaSessionCompat`, **ONE** silent `IMPORTANCE_LOW` channel (`aether_media_playback`, `VISIBILITY_PUBLIC`, no badge/vibration), and **ONE** `NOTIFICATION_ID` (`4201`). Cancels legacy ID `4102` and deletes channel `aether_bg_playback_v2` on startup.
+  - Centralized `AudioFocusRequest` (`USAGE_MEDIA`) + `AetherMediaSnapshot` inside `AetherEngineHost.kt`: `AUDIOFOCUS_LOSS_TRANSIENT` pauses with auto-resume (`resumeOnFocusGain = true`), `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK` ducks to `30%` and restores `100%` on `GAIN`, `AUDIOFOCUS_LOSS` pauses with no auto-resume.
+  - `AetherMediaPlaybackService.kt` observes `AetherEngineHost.mediaSnapshot` cleanly: pushes `MediaMetadataCompat` only on metadata/artwork changes (strictly downsampled `<= 512x512` on `Dispatchers.IO`), pushes `PlaybackStateCompat` only on discrete `stateRevision` changes (never on 250ms ticks) with `SystemClock.elapsedRealtime()`, sets `setSessionActivity` + `setContentIntent` to `MainActivity` (`EXTRA_OPEN_ACTIVE_PLAYER = true` to reopen active player without restarting), calls `startForeground` + acquires `PARTIAL_WAKE_LOCK` + registers dynamic `ACTION_AUDIO_BECOMING_NOISY` receiver while playing, updates with `setOngoing(false)` + `STOP_FOREGROUND_DETACH` when paused (swipe-dismissible), and fully cleans up on stop/`onTaskRemoved` when not playing.
+  - Registered `androidx.media.session.MediaButtonReceiver` (`android.intent.action.MEDIA_BUTTON`) in `AndroidManifest.xml` and wired `MediaButtonReceiver.handleIntent(mediaSession, intent)` in `onStartCommand()`.
+- **Rocket Core (`v4.0.0`) Upgrades:**
+  - `AetherEngineHost.kt`: Persistent Application-scoped singleton pre-warmed lazily in background (`AetherApplication.kt`) so media opens reuse the warm GPU/libmpv instance via `loadfile replace`. Pressing Back/Minimize from Audio Player or Background Video **never** stops, pauses, or destroys the engine.
+  - C++20 `aether_native_core.cpp` (`-std=c++20 -O3 -ffast-math`, linked `oboe::oboe` + `jnigraphics`): lock-free `NativeSeekController` (`110 ms` drag throttle, `0 ms` release flush), `AndroidBitmap_lockPixels` letterbox-safe frame analyzer (`RGBA_8888`/`RGB_565`), and fast native prefix relevance scorer.
+  - `MpvPlayerEngine.kt`: `hr-seek=no`, `hr-seek-framedrop=yes`, `demuxer-max-bytes=134217728` (128 MiB), `demuxer-max-back-bytes=67108864` (64 MiB), `demuxer-readahead-secs=20`.
+  - Two-stage `AutoChapterGenerator.kt` (`MIN_DURATION_SEC = 180.0`): Stage 1 emits cached or instant evenly-spaced chapters (`< 10 ms`); Stage 2 refines via C++20 `AndroidBitmap_lockPixels` in background. Explicit **Chapters** controls (`Auto-Generate Smart Chapters`, `5m`, `10m`, `15m`, `8 Parts`) live inside `ToolsSheet` (`PlayerSheets.kt`).
 - **Full-Screen Audio Player & Persistent `MediaSessionCompat` Service:**
   - `AudioArtworkExtractor.kt`: Extracts embedded cover art, title/artist/album (Scoped Storage `openFileDescriptor` → file path → URI fallback), folder art (`cover.jpg`/`folder.jpg`/`album.jpg`), and video poster frames for Control Center cards.
   - `AudioPlayerView.kt`: Dedicated Quantum Obsidian full-screen portrait Audio Player UI inside `PlayerScreen.kt` (leaving `PlayerHud.kt` completely untouched) with ambient radial glow, rounded-square album art / Æ emblem, seek bar, `Prev`/`-10s`/`Play-Pause`/`+10s`/`Next`, and quick-action pills for EQ, Speed, Repeat/Shuffle, and Sleep Timer.

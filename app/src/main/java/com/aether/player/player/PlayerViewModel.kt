@@ -106,6 +106,7 @@ data class PlayerUiState(
     val onlineSubDownloadingId: String? = null,
     val chapters: List<ChapterInfo> = emptyList(),
     val currentChapterIndex: Int = -1,
+    val autoChapterScanning: Boolean = false,
     val bookmarks: List<BookmarkItem> = emptyList(),
     val audioDelayMs: Long = 0L,
     val subDelayMs: Long = 0L,
@@ -1038,6 +1039,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         firstFrameRevealJob?.cancel()
                         revealFirstFrame()
                     }
+                    AetherEngineHost.updatePositionOnly((pos * 1000.0).toLong())
                     // Throttle UI time-pos recompositions to ~3Hz when HUD is visible, and stop completely when hidden
                     val nowMs = android.os.SystemClock.elapsedRealtime()
                     val hudVisible = _uiState.value.isHudVisible
@@ -1245,15 +1247,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             recordedPauseForStop = true
         }
         if (bgArmed) {
-            // Smoothly ramp through handoff with zero click/pop and keep playback uninterrupted!
+            // Smoothly ramp through handoff with zero click/pop and keep playback + centralized AudioFocus uninterrupted!
             AetherPlaybackEngine.wasPlayingBeforeStop = false
             AetherPlaybackEngine.updatePlaying(currentlyPlaying)
             AetherPlaybackEngine.setBackgroundMode(true)
             engine.rampVolumeToFactor(0.95f, durationMs = 50L) {
                 engine.rampVolumeToFactor(1.0f, durationMs = 120L)
             }
-            engine.abandonDirectAudioFocus()
-            AetherPlaybackService.startBackgroundPlay(app)
+            pushMediaNotificationService(isPlaying = currentlyPlaying)
             if (!_uiState.value.isAudioOnly) {
                 appScope.launch(Dispatchers.IO) { engine.enterZeroVideoMode() }
             }
@@ -1270,8 +1271,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 AetherPlaybackEngine.wasPlayingBeforeStop = false
                 AetherPlaybackEngine.updatePlaying(currentlyPlaying)
                 AetherPlaybackEngine.setBackgroundMode(true)
-                engine.abandonDirectAudioFocus()
-                AetherPlaybackService.startBackgroundPlay(app)
+                pushMediaNotificationService(isPlaying = currentlyPlaying)
                 if (!_uiState.value.isAudioOnly) {
                     appScope.launch(Dispatchers.IO) { engine.enterZeroVideoMode() }
                 }
@@ -1282,7 +1282,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 viewModelScope.launch { engine.setPaused(true) }
                 AetherPlaybackEngine.updatePlaying(false)
                 AetherPlaybackEngine.setBackgroundMode(false)
-                AetherPlaybackService.pauseNotificationOnly(app)
+                AetherEngineHost.onPlayingChanged(false)
             }
         }
     }
@@ -1290,15 +1290,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun onExplicitExit() {
         if (explicitExitRequested) return
         explicitExitRequested = true
-        val bgArmed = bgController.isManualBgPlayArmed || bgController.autoBgForSession
+        val bgArmed = bgController.isManualBgPlayArmed || bgController.autoBgForSession || _uiState.value.isAudioOnly
         val currentlyPlaying = if (engine.isReady) !engine.getPaused() else !_uiState.value.isPaused
         if (bgArmed) {
-            // Start foreground service & release direct focus BEFORE detaching surface so audio never drops!
+            // Audio Player Back/Minimize & Background Video NEVER stop, pause, or destroy the singleton engine!
             AetherPlaybackEngine.wasPlayingBeforeStop = false
             AetherPlaybackEngine.updatePlaying(currentlyPlaying)
             AetherPlaybackEngine.setBackgroundMode(true)
-            engine.abandonDirectAudioFocus()
-            AetherPlaybackService.startBackgroundPlay(app)
+            pushMediaNotificationService(isPlaying = currentlyPlaying)
             val isAudio = _uiState.value.isAudioOnly
             appScope.launch(Dispatchers.IO) {
                 if (!isAudio) engine.enterZeroVideoMode()
@@ -1309,7 +1308,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             asyncCleanupStarted = true
             val key = _uiState.value.mediaKey
             val aspect = _uiState.value.aspectMode
-            // Pop UI immediately with zero freeze; persist + clean up libmpv asynchronously on IO!
             appScope.launch(Dispatchers.IO) {
                 if (key.isNotBlank() && engine.isReady) {
                     val posMs = (engine.getPositionSeconds() * 1000.0).toLong()
@@ -1322,8 +1320,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     repo.savePlaybackState(key, posMs, durMs, aid, sid, audioDelayMs, subDelayMs, aspect, speed)
                 }
                 if (!bgController.isBackgroundServiceActive && !bgController.isAudioOnly) {
-                    AetherMediaPlaybackService.stop(app)
-                    AetherPlaybackEngine.releaseEngine()
+                    AetherEngineHost.stopAndRelease(app)
                 }
             }
         }
@@ -1402,7 +1399,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val st = _uiState.value
         val uri = engine.currentMediaUri.orEmpty().ifBlank { st.filePath }
         if (st.mediaKey.isBlank() || uri.isBlank()) return
-        AetherMediaPlaybackService.startOrUpdate(
+        AetherEngineHost.publishMediaState(
             context = app,
             mediaKey = st.mediaKey,
             uri = uri,
@@ -1414,8 +1411,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             positionMs = (_positionSec.value * 1000.0).toLong().coerceAtLeast(0L),
             speed = st.speed.toFloat(),
             isPlaying = isPlaying,
+            isBuffering = st.isLoading,
             isAudioOnly = st.isAudioOnly,
             isVault = AetherPlaybackEngine.isActiveVault.value,
+            artworkBitmap = _audioArtwork.value,
         )
     }
 
@@ -1426,35 +1425,83 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun maybeGenerateAutoChapters() {
+    private fun maybeGenerateAutoChapters(forceRescan: Boolean = false) {
         val s = _uiState.value
-        if (s.isAudioOnly || hasEmbeddedChapters || !s.settings.autoChaptersEnabled) return
+        if (s.isAudioOnly || hasEmbeddedChapters || (!forceRescan && !s.settings.autoChaptersEnabled)) return
         val key = s.mediaKey
-        if (key.isBlank() || autoChapterLoadedForKey == key) return
+        if (key.isBlank() || (!forceRescan && autoChapterLoadedForKey == key)) return
         val dur = s.durationSec.takeIf { it > 0.0 } ?: engine.getDurationSeconds()
         if (dur < AutoChapterGenerator.MIN_DURATION_SEC) return
-        if (s.chapters.isNotEmpty()) return
         val uri = engine.currentMediaUri.orEmpty()
         val pathHint = s.filePath.takeIf { it.isNotBlank() }
         if (uri.isBlank() && pathHint == null) return
 
         autoChapterLoadedForKey = key
         autoChapterJob?.cancel()
-        autoChapterJob = viewModelScope.launch(Dispatchers.IO) {
-            val fileSize = pathHint?.let { runCatching { File(it).length() }.getOrDefault(0L) } ?: 0L
-            val generated = AutoChapterGenerator.generateOrLoad(
-                context = app,
-                sourceUriOrPath = uri.ifBlank { pathHint.orEmpty() },
-                filePathHint = pathHint,
-                fileSizeBytes = fileSize,
-                durationSec = dur,
-            )
-            if (generated.isNotEmpty() && !hasEmbeddedChapters && _uiState.value.mediaKey == key) {
-                chapterIndex = ChapterSegmentIndex(generated)
+
+        // Stage 1 (<10ms): load disk cache or immediately emit clean evenly-spaced chapters
+        val fileSize = pathHint?.let { runCatching { File(it).length() }.getOrDefault(0L) } ?: 0L
+        val durMs = (dur * 1000.0).toLong()
+        if (!forceRescan) {
+            val cached = AutoChapterGenerator.loadCached(app, pathHint ?: uri, fileSize, durMs)
+            val immediate = if (cached.isNotEmpty()) cached else AutoChapterGenerator.uniformChapters(dur)
+            if (immediate.isNotEmpty()) {
+                chapterIndex = ChapterSegmentIndex(immediate)
                 val curIdx = chapterIndex.findChapterPosition(_positionSec.value).coerceAtLeast(0)
-                _uiState.update { it.copy(chapters = generated, currentChapterIndex = curIdx) }
+                _uiState.update { it.copy(chapters = immediate, currentChapterIndex = curIdx) }
+            }
+            if (cached.isNotEmpty()) return
+        }
+
+        // Stage 2 (C++20 native refinement on background IO thread)
+        _uiState.update { it.copy(autoChapterScanning = true) }
+        autoChapterJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val refined = AutoChapterGenerator.generateOrLoad(
+                    context = app,
+                    sourceUriOrPath = uri.ifBlank { pathHint.orEmpty() },
+                    filePathHint = pathHint,
+                    fileSizeBytes = fileSize,
+                    durationSec = dur,
+                    forceRescan = forceRescan,
+                )
+                if (refined.isNotEmpty() && !hasEmbeddedChapters && _uiState.value.mediaKey == key) {
+                    chapterIndex = ChapterSegmentIndex(refined)
+                    val curIdx = chapterIndex.findChapterPosition(_positionSec.value).coerceAtLeast(0)
+                    _uiState.update { it.copy(chapters = refined, currentChapterIndex = curIdx) }
+                    if (forceRescan) showToast("Generated ${refined.size} smart chapters")
+                }
+            } finally {
+                _uiState.update { it.copy(autoChapterScanning = false) }
             }
         }
+    }
+
+    fun generateSmartChaptersNow() {
+        hasEmbeddedChapters = false
+        maybeGenerateAutoChapters(forceRescan = true)
+    }
+
+    fun applyChapterIntervalMinutes(minutes: Int) {
+        val dur = _uiState.value.durationSec.takeIf { it > 0.0 } ?: engine.getDurationSeconds()
+        val list = AutoChapterGenerator.splitByInterval(dur, minutes * 60.0)
+        if (list.isEmpty()) return
+        autoChapterJob?.cancel()
+        chapterIndex = ChapterSegmentIndex(list)
+        val curIdx = chapterIndex.findChapterPosition(_positionSec.value).coerceAtLeast(0)
+        _uiState.update { it.copy(chapters = list, currentChapterIndex = curIdx, autoChapterScanning = false) }
+        showToast("Split into ${list.size} chapters (${minutes}m)")
+    }
+
+    fun applyChapterParts(parts: Int) {
+        val dur = _uiState.value.durationSec.takeIf { it > 0.0 } ?: engine.getDurationSeconds()
+        val list = AutoChapterGenerator.splitIntoParts(dur, parts)
+        if (list.isEmpty()) return
+        autoChapterJob?.cancel()
+        chapterIndex = ChapterSegmentIndex(list)
+        val curIdx = chapterIndex.findChapterPosition(_positionSec.value).coerceAtLeast(0)
+        _uiState.update { it.copy(chapters = list, currentChapterIndex = curIdx, autoChapterScanning = false) }
+        showToast("Split into ${list.size} parts")
     }
 
     fun requestScrubPreview(seconds: Double) {
@@ -1469,20 +1516,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { engine.togglePlayPause(); scheduleAutoHide() }
     }
 
-    /** Exact seek on release / tap with 450 ms settle lock preventing thumb snap-back. */
+    /** Immediate flush via C++20 NativeSeekController on release / tap (0ms throttle). */
     fun seekTo(seconds: Double) {
         val safe = seconds.coerceIn(0.0, _uiState.value.durationSec.coerceAtLeast(seconds))
+        val dispatchTarget = com.aether.player.core.nativebridge.AetherNativeBridge
+            .submitSeekTarget(safe, dragging = false, nowMs = android.os.SystemClock.elapsedRealtime())
+            .takeIf { it >= 0.0 } ?: safe
         seekLockUntilMs = android.os.SystemClock.elapsedRealtime() + 450L
-        _positionSec.value = safe
-        _uiState.update { it.copy(currentPositionSec = safe) }
+        _positionSec.value = dispatchTarget
+        _uiState.update { it.copy(currentPositionSec = dispatchTarget) }
+        val pausedNow = _uiState.value.isPaused
         viewModelScope.launch(Dispatchers.IO) {
-            engine.seekExactNow(safe)
+            engine.seekChapterTarget(dispatchTarget, isPaused = pausedNow)
         }
-        pushMediaNotificationService(isPlaying = !_uiState.value.isPaused)
+        pushMediaNotificationService(isPlaying = !pausedNow)
         scheduleAutoHide()
     }
 
-    /** Throttled keyframe seek (every 120 ms) while dragging seekbar or swiping horizontally. */
+    /** Lock-free C++20 NativeSeekController coalesced drag seek (110ms minimum dispatch interval). */
     fun seekFastKeyframe(seconds: Double) {
         val safe = seconds.coerceIn(0.0, _uiState.value.durationSec.coerceAtLeast(seconds))
         val now = android.os.SystemClock.elapsedRealtime()
@@ -1492,10 +1543,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (isUserDraggingSeekBar && !_uiState.value.isAudioOnly) {
             scrubExtractor.requestFrame(safe)
         }
-        if (now - lastKeyframeSeekMs < 120L) return
+        val dispatchTarget = com.aether.player.core.nativebridge.AetherNativeBridge
+            .submitSeekTarget(safe, dragging = true, nowMs = now)
+        if (dispatchTarget < 0.0) return
         lastKeyframeSeekMs = now
         viewModelScope.launch(Dispatchers.IO) {
-            engine.seekKeyframeNow(safe)
+            engine.seekKeyframeNow(dispatchTarget)
         }
     }
 
@@ -1527,6 +1580,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch(Dispatchers.IO) {
                 engine.skipToNextChapter(currentChapterIndex = cur, chapterCount = list.size, targetStartSec = safe, isPaused = pausedNow)
             }
+            AetherEngineHost.onSeekCompleted((safe * 1000.0).toLong(), isPlaying = !pausedNow)
             showToast(target.title)
             scheduleAutoHide()
         } else {
@@ -1557,6 +1611,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch(Dispatchers.IO) {
                 engine.skipToPreviousChapter(currentChapterIndex = cur, targetStartSec = safe, isPaused = pausedNow)
             }
+            AetherEngineHost.onSeekCompleted((safe * 1000.0).toLong(), isPlaying = !pausedNow)
             showToast(target.title)
             scheduleAutoHide()
         } else {
@@ -1576,6 +1631,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 viewModelScope.launch(Dispatchers.IO) {
                     engine.skipToPreviousChapter(currentChapterIndex = 0, currentPositionSec = pos, isPaused = pausedNow)
                 }
+                AetherEngineHost.onSeekCompleted(0L, isPlaying = !pausedNow)
                 showToast(list.first().title)
                 scheduleAutoHide()
             } else {
@@ -1603,6 +1659,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             engine.seekChapterTarget(safe, isPaused = pausedNow)
         }
+        AetherEngineHost.onSeekCompleted((safe * 1000.0).toLong(), isPlaying = !pausedNow)
         showToast(chapter.title)
         scheduleAutoHide()
     }
@@ -1621,6 +1678,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             pendingSeekDeltaSec = 0.0
             if (totalDelta != 0.0) {
                 engine.seekRelativeKeyframesNow(totalDelta)
+                AetherEngineHost.onSeekCompleted((next * 1000.0).toLong())
             }
         }
         scheduleAutoHide()
@@ -1632,7 +1690,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun setSpeed(speed: Double) {
         val clamped = speed.coerceIn(0.25, 4.0)
         _uiState.update { it.copy(speed = clamped) }
-        pushMediaNotificationService(isPlaying = !_uiState.value.isPaused)
+        AetherEngineHost.onSpeedChanged(clamped.toFloat())
         viewModelScope.launch { engine.setSpeed(clamped); showToast(String.format(Locale.US, "%.2gx", clamped)) }
     }
 

@@ -3,9 +3,6 @@ package com.aether.player.player
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -29,6 +26,7 @@ import com.aether.player.core.model.VideoEqState
 import com.aether.player.core.model.VideoInfoSnapshot
 import com.aether.player.core.model.VideoQualityMode
 import com.aether.player.core.nativebridge.AetherNativeBridge
+import com.aether.player.core.nativebridge.HardwareAudioProfile
 import com.aether.player.core.shader.ShaderAssets
 import com.aether.player.core.util.FontAssets
 import com.aether.player.core.util.SeriesParser
@@ -124,43 +122,10 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     private var currentBoostVolume: Int = 100
     private var currentAudioEq: AudioEqState = AudioEqState()
     private var activeRenderProfile: String = "auto"
+    private var cachedAudioProfile: HardwareAudioProfile = HardwareAudioProfile()
+    private var lastAudioOnlyBufferFlag: Boolean? = null
 
-    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    private var directFocusRequest: AudioFocusRequest? = null
-    private var audioFocusRequestedAtMs: Long = 0L
-    private var pausedByTransientFocusLoss: Boolean = false
-    private val focusGeneration = java.util.concurrent.atomic.AtomicLong(0L)
-    @Volatile private var activeFocusToken: Long = 0L
     private var stallRecoveryStep: Int = 0
-
-    private fun buildFocusListener(token: Long) = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        // Ignore stale callbacks from an abandoned AudioFocusRequest / previous player teardown
-        if (token != activeFocusToken) return@OnAudioFocusChangeListener
-        if (AetherPlaybackEngine.isBackgroundMode.value) return@OnAudioFocusChangeListener
-        if (SystemClock.elapsedRealtime() - audioFocusRequestedAtMs < 600L) return@OnAudioFocusChangeListener
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                pausedByTransientFocusLoss = false
-                withLiveEngine { it.setPropertyBoolean("pause", true) }
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                if (!cachedPaused) {
-                    pausedByTransientFocusLoss = true
-                    withLiveEngine { it.setPropertyBoolean("pause", true) }
-                }
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                setVolumeDuckScale(0.35f)
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                setVolumeDuckScale(1.0f)
-                if (pausedByTransientFocusLoss) {
-                    pausedByTransientFocusLoss = false
-                    withLiveEngine { it.setPropertyBoolean("pause", false) }
-                }
-            }
-        }
-    }
 
     val isReady: Boolean get() = isInitializedFlag.get() && !isDestroyedFlag.get() && mpv != null
     val isInZeroVideoMode: Boolean get() = zeroVideoModeActive
@@ -239,12 +204,9 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         pendingResizeHeight = 0
     }
 
-    /** Releases the engine's direct AudioFocusRequest cleanly (e.g., before handing off to AetherPlaybackService). */
+    /** Releases the centralized AudioFocusRequest held by [AetherEngineHost]. */
     fun abandonDirectAudioFocus() {
-        activeFocusToken = -1L
-        val req = directFocusRequest ?: return
-        directFocusRequest = null
-        runCatching { audioManager?.abandonAudioFocusRequest(req) }
+        AetherEngineHost.abandonAudioFocus(appContext)
     }
 
     /** Reopens Android audio output safely (e.g., after Bluetooth A2DP reconnect) without interrupting video. */
@@ -255,29 +217,15 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         }
     }
 
-    /** Ensures Android AudioFocus is granted (`USAGE_MEDIA`) tagged with a unique generation token. */
+    /** Delegates Android AudioFocus (`USAGE_MEDIA`) to the centralized [AetherEngineHost]. */
     fun ensureAudioFocus(isMusic: Boolean) {
-        if (AetherPlaybackEngine.isBackgroundMode.value) return
-        val mgr = audioManager ?: return
-        runCatching {
-            val old = directFocusRequest
-            val newToken = focusGeneration.incrementAndGet()
-            activeFocusToken = newToken
-            pausedByTransientFocusLoss = false
-            old?.let { mgr.abandonAudioFocusRequest(it) }
-            audioFocusRequestedAtMs = SystemClock.elapsedRealtime()
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(if (isMusic) AudioAttributes.CONTENT_TYPE_MUSIC else AudioAttributes.CONTENT_TYPE_MOVIE)
-                .build()
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(attrs)
-                .setOnAudioFocusChangeListener(buildFocusListener(newToken))
-                .setWillPauseWhenDucked(false)
-                .build()
-            directFocusRequest = req
-            mgr.requestAudioFocus(req)
-        }
+        AetherEngineHost.requestAudioFocus(appContext, isMusic)
+    }
+
+    /** Synchronous pause/resume helper for AudioFocus callbacks. */
+    fun setPausedImmediate(paused: Boolean) {
+        cachedPaused = paused
+        withLiveEngine { it.setPropertyBoolean("pause", paused) }
     }
 
     fun initialize(settings: AppSettings = AppSettings()): Boolean = synchronized(lifecycleLock) {
@@ -292,13 +240,13 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         instance.setOptionString("gpu-shader-cache", "yes")
         instance.setOptionString("gpu-shader-cache-dir", shaderCacheDir.absolutePath)
 
-        // Probe Vulkan hardware support; prefer gpu-next/vulkan with guaranteed OpenGL ES 3.0 fallback
-        val hasVulkan = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
-            appContext.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL)
-        usingVulkanBackend = hasVulkan
-        activeVoName = if (hasVulkan) "gpu-next" else "gpu"
-        activeGpuApiName = if (hasVulkan) "vulkan" else "opengl"
-        activeToneMapping = if (hasVulkan) "bt.2446a" else "hable"
+        // mpv 0.42 + libplacebo: io.github.midasvo:libmpv:1.5.1 builds gpu-next over OpenGL ES (androidvk is absent).
+        // Using gpu-context=android + vo=gpu-next activates libplacebo cleanly with zero failed Vulkan init.
+        val isCopyFallback = settings.renderProfile == "gpu_copy_fallback"
+        usingVulkanBackend = false
+        activeVoName = if (isCopyFallback) "gpu" else "gpu-next"
+        activeGpuApiName = "opengl"
+        activeToneMapping = if (activeVoName == "gpu-next") "bt.2446a" else "hable"
 
         activeRenderProfile = settings.renderProfile
         currentUpscalePreset = settings.upscalePreset
@@ -311,13 +259,9 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
 
         instance.setOptionString("vo", activeVoName)
         instance.setOptionString("gpu-api", activeGpuApiName)
-        if (hasVulkan) {
-            instance.setOptionString("gpu-context", "androidvk")
-        } else {
-            instance.setOptionString("gpu-context", "android")
-            instance.setOptionString("opengl-es", "yes")
-            instance.setOptionString("opengl-pbo", "yes")
-        }
+        instance.setOptionString("gpu-context", "android")
+        instance.setOptionString("opengl-es", "yes")
+        instance.setOptionString("opengl-pbo", "yes")
         instance.setOptionString("framedrop", "vo")
         instance.setOptionString("vd-lavc-threads", "4")
         instance.setOptionString("vd-lavc-fast", "yes")
@@ -328,11 +272,13 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         instance.setOptionString("keep-open", "yes")
         instance.setOptionString("config", "no")
         instance.setOptionString("ytdl", "no")
+        // Use FFmpeg HTTP/HTTPS stack under mpv 0.42 to avoid missing system CA bundle errors in libcurl
+        instance.setOptionString("curl-enabled", "no")
         instance.setOptionString("save-position-on-quit", "no")
         instance.setOptionString("demuxer-lavf-analyzeduration", "0.5")
         instance.setOptionString("demuxer-lavf-probesize", "2097152")
 
-        // Crisp high-bit-depth scaling & HDR tone-mapping (hdr-compute-peak enabled ONLY on gpu-next Vulkan)
+        // Crisp high-bit-depth scaling & HDR tone-mapping (hdr-compute-peak=no on GLES avoids compute warnings)
         instance.setOptionString("scale", "ewa_lanczossharp")
         instance.setOptionString("dscale", "mitchell")
         instance.setOptionString("cscale", "spline36")
@@ -340,21 +286,26 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         instance.setOptionString("sigmoid-upscaling", "yes")
         instance.setOptionString("dither-depth", "auto")
         instance.setOptionString("tone-mapping", activeToneMapping)
-        instance.setOptionString("hdr-compute-peak", if (hasVulkan) "yes" else "no")
+        instance.setOptionString("hdr-compute-peak", "no")
         instance.setOptionString("deband", "yes")
         instance.setOptionString("deband-iterations", "2")
         instance.setOptionString("deband-threshold", "48")
 
-        // Fast chapter/seek response (NO audio-stream-silence: prevents aaudio warning & idle battery drain)
+        // Fast zero-stall seeking & A/V sync (NO audio-stream-silence)
         instance.setOptionString("hr-seek", "no")
+        instance.setOptionString("hr-seek-framedrop", "yes")
 
-        // Low-latency audio tuned from Oboe native burst probe (aaudio primary when supported)
+        // Low-latency audio tuned from Oboe 1.11.2 native burst & low-power/offload probe
         val audioProfile = AetherNativeBridge.probeHardwareAudioProfile()
+        cachedAudioProfile = audioProfile
         val targetAo = if (audioProfile.aaudioSupported) "aaudio,audiotrack" else settings.audioOutputMode.mpvValue
         val tunedBuffer = String.format(Locale.US, "%.2f", audioProfile.recommendedAudioBufferSec)
         instance.setOptionString("ao", targetAo)
         instance.setOptionString("audio-buffer", tunedBuffer)
-        Log.i("AetherPlaybackEngine", "Audio configured ao=$targetAo buffer=${tunedBuffer}s (sr=${audioProfile.sampleRateHz} burst=${audioProfile.framesPerBurst} aaudio=${audioProfile.aaudioSupported})")
+        Log.i(
+            "AetherPlaybackEngine",
+            "Audio configured ao=$targetAo buffer=${tunedBuffer}s (sr=${audioProfile.sampleRateHz} burst=${audioProfile.framesPerBurst} aaudio=${audioProfile.aaudioSupported} powerSaving=${audioProfile.powerSavingSupported} offload=${audioProfile.powerSavingOffloadSupported})",
+        )
         instance.setOptionString("aid", "auto")
         instance.setOptionString("mute", "no")
         instance.setOptionString("volume", "100")
@@ -365,12 +316,11 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         instance.setOptionString("video-sync", "audio")
         instance.setOptionString("initial-audio-sync", "yes")
 
-        // Smart RAM read-ahead cache (128 MiB forward / 32 MiB back minimum for 2K/4K streams)
-        val cacheMb = settings.networkCacheMb.coerceIn(128, 512)
+        // Rocket Core read-ahead RAM cache (128 MiB forward / 64 MiB back / 20s readahead)
         instance.setOptionString("cache", "yes")
-        instance.setOptionString("demuxer-max-bytes", "${cacheMb}MiB")
-        instance.setOptionString("demuxer-max-back-bytes", "${(cacheMb / 4).coerceAtLeast(32)}MiB")
-        instance.setOptionString("demuxer-readahead-secs", "10")
+        instance.setOptionString("demuxer-max-bytes", "134217728")
+        instance.setOptionString("demuxer-max-back-bytes", "67108864")
+        instance.setOptionString("demuxer-readahead-secs", "20")
 
         // Subtitle defaults with bundled offline JetBrains Mono SemiBold + optional ASS override
         val fontsDir = FontAssets.ensureExtracted(appContext)
@@ -419,12 +369,12 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         lastAppliedProps["tone-mapping"] = activeToneMapping
         Log.i("AetherPlaybackEngine", "Initialized GPU backend vo=$activeVoName gpu-api=$activeGpuApiName tone-mapping=$activeToneMapping native=${AetherNativeBridge.banner()}")
         VulkanNeuralEngine.updateTelemetry(
-            computeApi = if (usingVulkanBackend) "Vulkan (gpu-next)" else "OpenGL ES 3.0 (gpu)",
+            computeApi = if (activeVoName == "gpu-next") "libplacebo (gpu-next / GLES)" else "OpenGL ES 3.0 (gpu)",
             activePreset = currentUpscalePreset,
             sourceWidth = cachedVideoWidth,
             sourceHeight = cachedVideoHeight,
             hdrToneMapping = activeToneMapping,
-            cacheHeadroomMb = cacheMb,
+            cacheHeadroomMb = 128,
         )
         lastAppliedProps["deband"] = "yes"
         lastAppliedProps["deband-iterations"] = "2"
@@ -523,14 +473,30 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
             synchronized(lifecycleLock) {
                 val curVo = runCatching { instance.getPropertyString("current-vo") }.getOrNull().orEmpty()
                 if (curVo.isNotBlank()) {
-                    val isVulkanGpuNext = curVo == "gpu-next" && usingVulkanBackend
-                    activeToneMapping = if (isVulkanGpuNext) "bt.2446a" else "hable"
+                    activeVoName = curVo
+                    val isGpuNext = curVo == "gpu-next"
+                    val isVulkanGpuNext = isGpuNext && usingVulkanBackend
+                    activeToneMapping = if (isGpuNext) "bt.2446a" else "hable"
                     runCatching { setStringIfChanged(instance, "hdr-compute-peak", if (isVulkanGpuNext) "yes" else "no") }
                     runCatching { setStringIfChanged(instance, "tone-mapping", activeToneMapping) }
                     Log.i("AetherPlaybackEngine", "Active current-vo=$curVo -> hdr-compute-peak=${if (isVulkanGpuNext) "yes" else "no"} tone-mapping=$activeToneMapping")
                 }
             }
         }
+    }
+
+    /** Adjusts `audio-buffer` dynamically: larger power-saving buffer for audio-only, low-latency for video. */
+    fun setAudioOnlyBufferTuning(isAudioOnly: Boolean) {
+        if (lastAudioOnlyBufferFlag == isAudioOnly) return
+        lastAudioOnlyBufferFlag = isAudioOnly
+        val targetBuf = cachedAudioProfile.recommendedBufferFor(isAudioOnly)
+        val formatted = String.format(Locale.US, "%.2f", targetBuf)
+        withLiveEngine { instance ->
+            synchronized(lifecycleLock) {
+                runCatching { setStringIfChanged(instance, "audio-buffer", formatted) }
+            }
+        }
+        Log.i("AetherPlaybackEngine", "Tuned audio-buffer=${formatted}s (audioOnly=$isAudioOnly, powerSaving=${cachedAudioProfile.powerSavingSupported}, offload=${cachedAudioProfile.powerSavingOffloadSupported})")
     }
 
     /** Logs `file-loaded` without synchronously reading unavailable `hwdec-current`. */
@@ -1553,8 +1519,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     }
 
     override fun close() {
-        directFocusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }
-        directFocusRequest = null
+        AetherEngineHost.abandonAudioFocus(appContext)
         val instance: MPVLib? = synchronized(lifecycleLock) {
             cancelPendingResizeLocked()
             cancelVolumeRampLocked()

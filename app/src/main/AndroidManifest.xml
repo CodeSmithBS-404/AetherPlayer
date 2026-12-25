@@ -99,9 +99,9 @@
             </intent-filter>
         </activity>
 
-        <!-- Compliant MediaSessionService -->
+        <!-- Single canonical Media3 MediaSessionService (Video & Audio) -->
         <service
-            android:name=".player.AetherPlaybackService"
+            android:name=".player.AetherMediaPlaybackService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
@@ -109,11 +109,14 @@
             </intent-filter>
         </service>
 
-        <!-- Persistent MediaSessionCompat + MediaStyle Notification Service (Video & Audio) -->
-        <service
-            android:name=".player.AetherMediaPlaybackService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
+        <!-- Hardware / Bluetooth Media3 Media Button Receiver -->
+        <receiver
+            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
 
         <!-- FileProvider for seamless in-app APK updates -->
         <provider

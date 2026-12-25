@@ -166,6 +166,9 @@ fun PlayerHud(
     onSeekDragStateChanged: (Boolean) -> Unit = {},
     scrubPreviewBitmapFlow: StateFlow<android.graphics.Bitmap?>? = null,
     onRequestScrubPreview: (Double) -> Unit = {},
+    onGenerateSmartChapters: () -> Unit = {},
+    onSplitChapterMinutes: (Int) -> Unit = {},
+    onSplitChapterParts: (Int) -> Unit = {},
     onToggleCompareBypass: () -> Unit,
     onSetCompareBypass: (Boolean) -> Unit = {},
     onToggleDeband: () -> Unit,
@@ -650,7 +653,15 @@ fun PlayerHud(
         PlayerSheet.SPEED -> SpeedSheet(state.speed, onSetSpeed, onCloseSheet)
         PlayerSheet.QUEUE -> VideoQueueSheet(state.mediaKey, { v -> onPlayQueueVideo(v) }, onCloseSheet)
         PlayerSheet.INFO -> VideoInfoSheet(state.videoInfo, onCloseSheet)
-        PlayerSheet.TOOLS -> ToolsSheet(state, onSetSpeed, onAddBookmark, onFrameBack, onFrameForward, onScreenshot, onToggleAbLoop, { onOpenSheet(PlayerSheet.SLEEP_TIMER) }, { onOpenSheet(PlayerSheet.INFO) }, onSetLockMode, onResetZoom, onCloseSheet)
+        PlayerSheet.TOOLS -> ToolsSheet(
+            state, onSetSpeed, onAddBookmark, onFrameBack, onFrameForward, onScreenshot, onToggleAbLoop,
+            { onOpenSheet(PlayerSheet.SLEEP_TIMER) }, { onOpenSheet(PlayerSheet.INFO) }, onSetLockMode, onResetZoom,
+            onJumpToChapter = onJumpToChapter,
+            onGenerateSmartChapters = onGenerateSmartChapters,
+            onSplitIntervalMinutes = onSplitChapterMinutes,
+            onSplitParts = onSplitChapterParts,
+            onDismiss = onCloseSheet,
+        )
         PlayerSheet.SLEEP_TIMER -> SleepTimerSheet(state, onSetSleepMinutes, onToggleSleepEnd, onCloseSheet)
         PlayerSheet.CHAPTERS -> ChapterAndBookmarksSheet(state.chapters, state.currentChapterIndex, state.bookmarks, { ch -> onJumpToChapter(ch); onCloseSheet() }, onPrevChapter, onNextChapter, { bm -> onSeekTo(bm.timestampMs / 1000.0); onCloseSheet() }, onAddBookmark, onDeleteBookmark, onCloseSheet)
         null -> Unit

@@ -72,6 +72,8 @@ class AetherApplication : Application(), SingletonImageLoader.Factory {
         appScope.launch {
             userPreferences.settings.collect { latestSettings = it }
         }
+        // Lazily pre-warm the singleton Rocket Core engine in background after Frame 1
+        com.aether.player.player.AetherEngineHost.prewarmAsync(this, appScope) { latestSettings }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {

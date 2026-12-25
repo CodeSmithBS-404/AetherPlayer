@@ -52,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -592,22 +593,34 @@ fun SettingsScreen(
             item {
                 SettingsSection("Subtitles & Charset Repair") {
                     Text("Font Size: ${settings.subFontSize}", style = MaterialTheme.typography.bodyMedium)
+                    val fontSizeSliderState = remember { SliderState(settings.subFontSize.toFloat(), trackRange = 24f..80f) }
+                    fontSizeSliderState.value = settings.subFontSize.toFloat()
                     Slider(
-                        value = settings.subFontSize.toFloat(),
-                        onValueChange = { scope.launch { prefs.setSubFontSize(it.toInt()) } },
-                        valueRange = 24f..80f,
+                        state = fontSizeSliderState,
+                        onValueChange = {
+                            fontSizeSliderState.value = it
+                            scope.launch { prefs.setSubFontSize(it.toInt()) }
+                        },
                     )
                     Text("Outline Thickness: ${"%.1f".format(settings.subBorderSize)}", style = MaterialTheme.typography.bodyMedium)
+                    val borderSliderState = remember { SliderState(settings.subBorderSize, trackRange = 0f..6f) }
+                    borderSliderState.value = settings.subBorderSize
                     Slider(
-                        value = settings.subBorderSize,
-                        onValueChange = { scope.launch { prefs.setSubBorderSize(it) } },
-                        valueRange = 0f..6f,
+                        state = borderSliderState,
+                        onValueChange = {
+                            borderSliderState.value = it
+                            scope.launch { prefs.setSubBorderSize(it) }
+                        },
                     )
                     Text("Vertical Position: ${settings.subPos}%", style = MaterialTheme.typography.bodyMedium)
+                    val posSliderState = remember { SliderState(settings.subPos.toFloat(), trackRange = 50f..100f) }
+                    posSliderState.value = settings.subPos.toFloat()
                     Slider(
-                        value = settings.subPos.toFloat(),
-                        onValueChange = { scope.launch { prefs.setSubPos(it.toInt()) } },
-                        valueRange = 50f..100f,
+                        state = posSliderState,
+                        onValueChange = {
+                            posSliderState.value = it
+                            scope.launch { prefs.setSubPos(it.toInt()) }
+                        },
                     )
                     Text("Subtitle Encoding", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

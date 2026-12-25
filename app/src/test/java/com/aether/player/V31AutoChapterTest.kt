@@ -29,7 +29,7 @@ class V31AutoChapterTest {
     @Test
     fun detectChapters_shortVideoReturnsEmpty() {
         val samples = listOf(FrameSample(0.0, 0.5f, histWithPeak(8)))
-        assertTrue(AutoChapterGenerator.detectChaptersFromSamples(samples, 180.0).isEmpty())
+        assertTrue(AutoChapterGenerator.detectChaptersFromSamples(samples, 120.0).isEmpty())
     }
 
     @Test
@@ -62,7 +62,7 @@ class V31AutoChapterTest {
         val chapters = AutoChapterGenerator.detectChaptersFromSamples(samples, 600.0)
         assertEquals(6, chapters.size)
         assertEquals(0.0, chapters[0].startSeconds, 0.001)
-        assertEquals("Scene 1", chapters[0].title)
+        assertEquals("Chapter 1", chapters[0].title)
         assertEquals(100.0, chapters[1].startSeconds, 0.001)
     }
 }

@@ -20,8 +20,8 @@ android {
         applicationId = "com.codesmith.aetherplayer"
         minSdk = 26
         targetSdk = 37
-        versionCode = 121
-        versionName = "3.0.3"
+        versionCode = 126
+        versionName = "4.2.0"
 
         externalNativeBuild {
             cmake {
@@ -105,6 +105,7 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = false
+            pickFirsts += "**/libc++_shared.so"
         }
         resources {
             excludes += listOf(
@@ -178,7 +179,6 @@ dependencies {
     implementation(libs.libmpv)
     implementation(libs.androidx.profileinstaller)
     implementation(libs.oboe)
-    implementation(libs.androidx.media)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

@@ -14,8 +14,10 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aether.player.core.model.AppSettings
-import com.aether.player.player.AetherPlaybackService
+import com.aether.player.player.AetherEngineHost
+import com.aether.player.player.AetherMediaPlaybackService
 import com.aether.player.player.AudioQueueManager
+import com.aether.player.player.PlayerActivity
 import com.aether.player.ui.navigation.AetherNavHost
 import com.aether.player.ui.navigation.ExternalPlaybackRequest
 import com.aether.player.ui.theme.AetherTheme
@@ -80,8 +82,21 @@ class MainActivity : FragmentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
-        if (intent.getBooleanExtra(AetherPlaybackService.EXTRA_EXPAND_AUDIO, false)) {
-            AudioQueueManager.expandFullPlayer()
+        if (intent.getBooleanExtra(AetherMediaPlaybackService.EXTRA_OPEN_ACTIVE_PLAYER, false)) {
+            val snap = AetherEngineHost.mediaSnapshot.value
+            if (snap.isActive && snap.uri.isNotBlank()) {
+                val reopen = Intent(this, PlayerActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    putExtra(PlayerActivity.EXTRA_MEDIA_KEY, snap.mediaKey)
+                    putExtra(PlayerActivity.EXTRA_URI, snap.uri)
+                    putExtra(PlayerActivity.EXTRA_TITLE, snap.title)
+                    putExtra(PlayerActivity.EXTRA_IS_VAULT, snap.isVault)
+                    putExtra(PlayerActivity.EXTRA_IS_AUDIO_ONLY, snap.isAudioOnly)
+                }
+                startActivity(reopen)
+            } else if (AudioQueueManager.state.value.currentTrack != null) {
+                AudioQueueManager.expandFullPlayer()
+            }
             return
         }
         if (intent.action != Intent.ACTION_VIEW) return

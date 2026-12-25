@@ -50,6 +50,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -83,8 +84,8 @@ import com.aether.player.AetherApplication
 import com.aether.player.core.model.QueueRepeatMode
 import com.aether.player.core.util.Formatters
 import com.aether.player.core.util.LrcParser
+import com.aether.player.player.AetherEngineHost
 import com.aether.player.player.AetherPlaybackEngine
-import com.aether.player.player.AetherPlaybackService
 import com.aether.player.player.AudioPlayerUiState
 import com.aether.player.player.AudioQueueManager
 import com.aether.player.player.PlayerActivity
@@ -234,7 +235,7 @@ fun AudioMiniPlayerBar(
                     Icon(Icons.Rounded.SkipNext, "Next", tint = Color.White)
                 }
             }
-            IconButton(onClick = { AetherPlaybackService.stop(context) }, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = { AetherEngineHost.stopAndRelease(context) }, modifier = Modifier.size(34.dp)) {
                 Icon(Icons.Rounded.Close, "Close", tint = Color(0xCCFFFFFF), modifier = Modifier.size(18.dp))
             }
         }
@@ -435,9 +436,19 @@ private fun AudioPlayerFullScreen(
         Text(listOfNotNull(track.artist.takeIf { it.isNotBlank() }, track.album.takeIf { it.isNotBlank() }, track.extension.takeIf { it.isNotBlank() }).joinToString(" · ").ifBlank { "Local Audio" }, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.72f), maxLines = 1)
 
         Spacer(Modifier.height(12.dp))
+        val seekRange = 0f..durSec.toFloat().coerceAtLeast(1f)
+        val sliderState = remember(seekRange) {
+            SliderState(
+                value = displayPosSec.toFloat().coerceIn(seekRange.start, seekRange.endInclusive),
+                steps = 0,
+                trackRange = seekRange,
+            )
+        }
+        sliderState.value = displayPosSec.toFloat().coerceIn(seekRange.start, seekRange.endInclusive)
         Slider(
-            value = displayPosSec.toFloat().coerceIn(0f, durSec.toFloat().coerceAtLeast(1f)),
+            state = sliderState,
             onValueChange = { raw ->
+                sliderState.value = raw
                 val target = raw.toDouble().coerceIn(0.0, durSec)
                 isUserSeeking = true
                 dragPosSec = target
@@ -454,7 +465,6 @@ private fun AudioPlayerFullScreen(
                 seekLockUntilMs = SystemClock.elapsedRealtime() + 450L
                 AetherPlaybackEngine.getEngineOrNull()?.seekExactNow(target)
             },
-            valueRange = 0f..durSec.toFloat().coerceAtLeast(1f),
             colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary, activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color.White.copy(alpha = 0.22f)),
         )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

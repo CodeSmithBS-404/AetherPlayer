@@ -107,12 +107,28 @@ object AudioQueueManager {
         )
         PlayerSessionHolder.setBackgroundMode(true)
         PlayerSessionHolder.updatePlaying(true)
-        val engine = PlayerSessionHolder.getOrCreateEngine(context)
+        val engine = AetherEngineHost.engine(context)
         if (!engine.isReady) engine.initialize((context.applicationContext as AetherApplication).latestSettings)
         engine.resetVideoTrackAuto()
-        engine.ensureAudioFocus(true)
+        AetherEngineHost.requestAudioFocus(context, isMusic = true)
         engine.loadFile(track.contentUri, track.filePath, 0.0, requireSurface = false)
-        AetherPlaybackService.startBackgroundPlay(context)
+        AetherEngineHost.publishMediaState(
+            context = context,
+            mediaKey = track.mediaKey,
+            uri = track.contentUri,
+            filePathHint = track.filePath,
+            title = track.cleanTitle.ifBlank { track.title },
+            artist = track.artist,
+            album = track.album,
+            durationMs = track.durationMs,
+            positionMs = 0L,
+            speed = 1f,
+            isPlaying = true,
+            isAudioOnly = true,
+            isVault = false,
+            hasNext = _state.value.hasNext,
+            hasPrevious = _state.value.hasPrevious,
+        )
     }
 
     fun expandFullPlayer() { _state.update { it.copy(isExpanded = true) } }

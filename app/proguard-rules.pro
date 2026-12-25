@@ -1,7 +1,5 @@
-# --- libmpv & midasvo JNI callbacks ---
+# --- libmpv (io.github.midasvo:libmpv:1.5.1 / dev.jdtech.mpv) JNI callbacks ---
 -keep class dev.jdtech.mpv.** { *; }
--keep class is.xyz.mpv.** { *; }
--dontwarn is.xyz.mpv.**
 -keep class io.github.midasvo.** { *; }
 -keep interface dev.jdtech.mpv.MPVLib$EventObserver { *; }
 -keep interface dev.jdtech.mpv.MPVLib$LogObserver { *; }

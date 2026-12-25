@@ -916,6 +916,10 @@ fun ToolsSheet(
     onOpenInfo: () -> Unit,
     onLockMode: (ScreenLockMode) -> Unit,
     onResetZoom: () -> Unit,
+    onJumpToChapter: (ChapterInfo) -> Unit = {},
+    onGenerateSmartChapters: () -> Unit = {},
+    onSplitIntervalMinutes: (Int) -> Unit = {},
+    onSplitParts: (Int) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val speedPresets = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0)
@@ -983,6 +987,47 @@ fun ToolsSheet(
                     Spacer(Modifier.width(4.dp))
                     Text("Kids Lock")
                 }
+
+            // Explicit Smart Auto-Chapter Controls inside Tools sheet (keeps main HUD clean)
+            HorizontalDivider(color = OledBorder)
+            Text("Chapters (${state.chapters.size})", style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp))
+            Button(
+                onClick = onGenerateSmartChapters,
+                enabled = !state.autoChapterScanning && !state.isAudioOnly,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                if (state.autoChapterScanning) {
+                    Text("Scanning scenes…")
+                } else {
+                    Text("Auto-Generate Smart Chapters")
+                }
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { FilterChip(selected = false, onClick = { onSplitIntervalMinutes(5) }, label = { Text("5m") }) }
+                item { FilterChip(selected = false, onClick = { onSplitIntervalMinutes(10) }, label = { Text("10m") }) }
+                item { FilterChip(selected = false, onClick = { onSplitIntervalMinutes(15) }, label = { Text("15m") }) }
+                item { FilterChip(selected = false, onClick = { onSplitParts(8) }, label = { Text("8 Parts") }) }
+            }
+            if (state.chapters.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    state.chapters.take(12).forEach { ch ->
+                        val active = ch.index == state.currentChapterIndex
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent)
+                                .clickable { onJumpToChapter(ch); onDismiss() }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(ch.title, style = MaterialTheme.typography.bodyMedium.copy(color = if (active) MaterialTheme.colorScheme.primary else Color.White))
+                            Text(Formatters.formatDurationSeconds(ch.startSeconds), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
                 OutlinedButton(onClick = { onResetZoom(); onDismiss() }, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Rounded.ZoomOutMap, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
