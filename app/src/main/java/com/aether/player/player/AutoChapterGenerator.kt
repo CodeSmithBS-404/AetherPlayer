@@ -136,47 +136,82 @@ object AutoChapterGenerator {
         var retriever: MediaMetadataRetriever? = null
 
         try {
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
             retriever = MediaMetadataRetriever()
-            if (!filePathHint.isNullOrBlank() && File(filePathHint).isFile) {
-                retriever.setDataSource(filePathHint)
-            } else if (sourceUriOrPath.startsWith("content://") || sourceUriOrPath.startsWith("file://")) {
-                retriever.setDataSource(context.applicationContext, sourceUriOrPath.toUri())
-            } else {
-                retriever.setDataSource(sourceUriOrPath)
+            var dataSourceSet = false
+
+            // 1. Prefer Scoped Storage ParcelFileDescriptor for content:// URIs
+            if (sourceUriOrPath.startsWith("content://")) {
+                runCatching {
+                    context.applicationContext.contentResolver
+                        .openFileDescriptor(sourceUriOrPath.toUri(), "r")
+                        ?.use { pfd ->
+                            retriever.setDataSource(pfd.fileDescriptor)
+                            dataSourceSet = true
+                        }
+                }.onFailure { e ->
+                    android.util.Log.w("AetherPlaybackEngine", "AutoChapter openFileDescriptor failed: ${e.message}")
+                }
             }
 
-            var t = 0.0
-            while (t < durationSec) {
-                coroutineContext.ensureActive()
-                val timeUs = (t * 1_000_000.0).toLong()
-                val bmp = runCatching {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                        retriever.getScaledFrameAtTime(
-                            timeUs,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                            SAMPLE_W,
-                            SAMPLE_H,
-                        )
-                    } else {
-                        retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    }
-                }.getOrNull()
-
-                if (bmp != null) {
-                    val w = bmp.width.coerceAtMost(SAMPLE_W)
-                    val h = bmp.height.coerceAtMost(SAMPLE_H)
-                    bmp.getPixels(pixels, 0, w, 0, 0, w, h)
-                    bmp.recycle()
-                    val hist = FloatArray(16)
-                    val mean = AetherNativeBridge.scoreFrameLumaAndHist(pixels, w, h, hist)
-                    samples.add(FrameSample(timeSec = t, meanLuma = mean, hist16 = hist))
+            // 2. Fallback to direct file path when readable
+            if (!dataSourceSet && !filePathHint.isNullOrBlank() && File(filePathHint).isFile) {
+                runCatching {
+                    retriever.setDataSource(filePathHint)
+                    dataSourceSet = true
+                }.onFailure { e ->
+                    android.util.Log.w("AetherPlaybackEngine", "AutoChapter file path failed: ${e.message}")
                 }
-                t += intervalSec
+            }
+
+            // 3. Final fallback to ContentResolver URI or raw path string
+            if (!dataSourceSet) {
+                runCatching {
+                    if (sourceUriOrPath.startsWith("content://") || sourceUriOrPath.startsWith("file://")) {
+                        retriever.setDataSource(context.applicationContext, sourceUriOrPath.toUri())
+                    } else {
+                        retriever.setDataSource(sourceUriOrPath)
+                    }
+                    dataSourceSet = true
+                }.onFailure { e ->
+                    android.util.Log.w("AetherPlaybackEngine", "AutoChapter URI fallback failed: ${e.message}")
+                }
+            }
+
+            if (dataSourceSet) {
+                var t = 0.0
+                while (t < durationSec) {
+                    coroutineContext.ensureActive()
+                    val timeUs = (t * 1_000_000.0).toLong()
+                    val bmp = runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            retriever.getScaledFrameAtTime(
+                                timeUs,
+                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                SAMPLE_W,
+                                SAMPLE_H,
+                            )
+                        } else {
+                            retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        }
+                    }.getOrNull()
+
+                    if (bmp != null) {
+                        val w = bmp.width.coerceAtMost(SAMPLE_W)
+                        val h = bmp.height.coerceAtMost(SAMPLE_H)
+                        bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+                        bmp.recycle()
+                        val hist = FloatArray(16)
+                        val mean = AetherNativeBridge.scoreFrameLumaAndHist(pixels, w, h, hist)
+                        samples.add(FrameSample(timeSec = t, meanLuma = mean, hist16 = hist))
+                    }
+                    t += intervalSec
+                }
             }
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Throwable) {
-            // Fall through to clean uniform fallback if file codec cannot be sampled
+        } catch (e: Throwable) {
+            android.util.Log.w("AetherPlaybackEngine", "AutoChapter sampling error: ${e.message}")
         } finally {
             runCatching { retriever?.release() }
         }

@@ -404,7 +404,15 @@ fun LibraryScreen(
                             onCloseMusicGroup = viewModel::closeMusicGroup,
                             onOpenGlobalSort = { showSortSheet = true },
                             onRefresh = { viewModel.refreshLibrary(force = true) }, onOpenSettings = onOpenSettings, onGoHome = { goVideoHome() },
-                            onPlayTrackAt = { idx -> AudioQueueManager.playMusicQueue(context, state.musicTracks, idx, expand = false) },
+                            onPlayTrackAt = { idx ->
+                                val track = state.musicTracks.getOrNull(idx)
+                                if (track != null) {
+                                    AudioQueueManager.setVideoPlaylist(state.musicTracks)
+                                    PlayerActivity.launchVideo(context, track)
+                                } else {
+                                    AudioQueueManager.playMusicQueue(context, state.musicTracks, idx, expand = true)
+                                }
+                            },
                         )
                     }
                     BottomNavTab.LIBRARY -> {

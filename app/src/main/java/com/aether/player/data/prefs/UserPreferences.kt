@@ -12,6 +12,7 @@ import com.aether.player.core.model.AdaptiveOrientationWeights
 import com.aether.player.core.model.AppSettings
 import com.aether.player.core.model.AppThemeMode
 import com.aether.player.core.model.AudioDspPreset
+import com.aether.player.core.model.AudioEqPreset
 import com.aether.player.core.model.AudioOutputMode
 import com.aether.player.core.model.BackgroundPlayMode
 import com.aether.player.core.model.BluetoothAudioProfile
@@ -63,6 +64,11 @@ class UserPreferences(private val context: Context) {
             hwdecMode = enumOrDefault(prefs[KEY_HWDEC_MODE], HwDecMode.HW_PLUS),
             audioOutputMode = enumOrDefault(prefs[KEY_AO_MODE], AudioOutputMode.AUDIOTRACK),
             audioDspPreset = enumOrDefault(prefs[KEY_AUDIO_DSP_PRESET], AudioDspPreset.STUDIO_PURE),
+            audioEqEnabled = prefs[KEY_EQ_ENABLED] ?: false,
+            audioEqPreset = enumOrDefault(prefs[KEY_EQ_PRESET], AudioEqPreset.FLAT),
+            audioEqFiveBandDb = parseIntListCsv(prefs[KEY_EQ_FIVE_BAND], 5),
+            audioEqPreampDb = prefs[KEY_EQ_PREAMP_DB] ?: 0,
+            audioNightMode = prefs[KEY_EQ_NIGHT_MODE] ?: false,
             oledAccent = enumOrDefault(prefs[KEY_OLED_ACCENT], OledAccent.CYAN),
             themeMode = enumOrDefault(prefs[KEY_THEME_MODE], AppThemeMode.OLED_BLACK),
             autoAiUpscale = prefs[KEY_AUTO_AI_UPSCALE] ?: true,
@@ -126,6 +132,13 @@ class UserPreferences(private val context: Context) {
     suspend fun setHwDecMode(mode: HwDecMode) = edit { it[KEY_HWDEC_MODE] = mode.name }
     suspend fun setAudioOutputMode(mode: AudioOutputMode) = edit { it[KEY_AO_MODE] = mode.name }
     suspend fun setAudioDspPreset(preset: AudioDspPreset) = edit { it[KEY_AUDIO_DSP_PRESET] = preset.name }
+    suspend fun setAudioEqState(enabled: Boolean, preset: AudioEqPreset, fiveBandDb: List<Int>, preampDb: Int, nightMode: Boolean) = edit {
+        it[KEY_EQ_ENABLED] = enabled
+        it[KEY_EQ_PRESET] = preset.name
+        it[KEY_EQ_FIVE_BAND] = fiveBandDb.take(5).joinToString(",")
+        it[KEY_EQ_PREAMP_DB] = preampDb.coerceIn(-12, 12)
+        it[KEY_EQ_NIGHT_MODE] = nightMode
+    }
     suspend fun setOledAccent(accent: OledAccent) = edit { it[KEY_OLED_ACCENT] = accent.name }
     suspend fun setThemeMode(mode: AppThemeMode) = edit { it[KEY_THEME_MODE] = mode.name }
     suspend fun setAutoAiUpscale(enabled: Boolean) = edit { it[KEY_AUTO_AI_UPSCALE] = enabled }
@@ -337,6 +350,11 @@ class UserPreferences(private val context: Context) {
         val KEY_HWDEC_MODE = stringPreferencesKey("hwdec_mode")
         val KEY_AO_MODE = stringPreferencesKey("ao_mode")
         val KEY_AUDIO_DSP_PRESET = stringPreferencesKey("audio_dsp_preset")
+        val KEY_EQ_ENABLED = booleanPreferencesKey("audio_eq_enabled")
+        val KEY_EQ_PRESET = stringPreferencesKey("audio_eq_preset")
+        val KEY_EQ_FIVE_BAND = stringPreferencesKey("audio_eq_five_band")
+        val KEY_EQ_PREAMP_DB = intPreferencesKey("audio_eq_preamp_db")
+        val KEY_EQ_NIGHT_MODE = booleanPreferencesKey("audio_eq_night_mode")
         val KEY_OLED_ACCENT = stringPreferencesKey("oled_accent")
         val KEY_THEME_MODE = stringPreferencesKey("app_theme_mode")
         val KEY_AUTO_AI_UPSCALE = booleanPreferencesKey("auto_ai_upscale")
@@ -362,5 +380,11 @@ class UserPreferences(private val context: Context) {
         val KEY_BT_PROFILES = stringPreferencesKey("bt_profiles")
         val KEY_CUSTOM_EQ_PRESETS = stringPreferencesKey("custom_eq_presets")
         val KEY_NETWORK_SERVERS = stringPreferencesKey("network_servers")
+    }
+
+    private fun parseIntListCsv(raw: String?, expectedSize: Int): List<Int> {
+        if (raw.isNullOrBlank()) return List(expectedSize) { 0 }
+        val parsed = raw.split(',').mapNotNull { it.trim().toIntOrNull() }
+        return List(expectedSize) { idx -> parsed.getOrElse(idx) { 0 }.coerceIn(-12, 12) }
     }
 }

@@ -109,6 +109,12 @@
             </intent-filter>
         </service>
 
+        <!-- Persistent MediaSessionCompat + MediaStyle Notification Service (Video & Audio) -->
+        <service
+            android:name=".player.AetherMediaPlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
         <!-- FileProvider for seamless in-app APK updates -->
         <provider
             android:name="androidx.core.content.FileProvider"

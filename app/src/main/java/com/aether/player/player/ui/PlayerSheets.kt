@@ -229,56 +229,84 @@ fun AudioSuiteSheet(
 
             HorizontalDivider(color = OledBorder)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("10-Band Parametric Equalizer", style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), modifier = Modifier.weight(1f))
+                Text("5-Band Equalizer (Zero-Click lavfi)", style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), modifier = Modifier.weight(1f))
                 Switch(checked = state.audioEq.enabled, onCheckedChange = { onUpdateAudioEq(state.audioEq.copy(enabled = it)) })
             }
             if (state.audioEq.enabled) {
                 // Smooth EQ curve preview
-                EqCurvePreview(bandsDb = state.audioEq.bandsDb, modifier = Modifier.fillMaxWidth().height(56.dp))
+                EqCurvePreview(bandsDb = state.audioEq.fiveBandDb, modifier = Modifier.fillMaxWidth().height(56.dp))
 
-                if (state.settings.customEqPresets.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(state.settings.customEqPresets) { custom ->
-                            FilterChip(
-                                selected = state.audioEq.bandsDb == custom.bandsDb,
-                                onClick = { onUpdateAudioEq(state.audioEq.copy(bandsDb = custom.bandsDb)) },
-                                label = { Text(custom.name) },
-                            )
-                        }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(com.aether.player.core.model.AudioEqPreset.entries) { preset ->
+                        FilterChip(
+                            selected = state.audioEq.eqPreset == preset,
+                            onClick = {
+                                if (preset == com.aether.player.core.model.AudioEqPreset.CUSTOM) {
+                                    onUpdateAudioEq(state.audioEq.copy(eqPreset = preset))
+                                } else {
+                                    onUpdateAudioEq(
+                                        state.audioEq.copy(
+                                            eqPreset = preset,
+                                            fiveBandDb = preset.bandsDb,
+                                            nightMode = preset.nightMode || state.audioEq.nightMode,
+                                        ),
+                                    )
+                                }
+                            },
+                            label = { Text(preset.label) },
+                        )
                     }
                 }
 
-                AudioEqState.LABELS.forEachIndexed { idx, label ->
-                    val gain = state.audioEq.bandsDb.getOrElse(idx) { 0 }
+                // Preamp slider (-12..+12 dB)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Preamp", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(46.dp))
+                    Slider(
+                        value = state.audioEq.preampDb.toFloat(),
+                        onValueChange = { v -> onUpdateAudioEq(state.audioEq.copy(preampDb = v.toInt())) },
+                        valueRange = -12f..12f,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("${if (state.audioEq.preampDb >= 0) "+" else ""}${state.audioEq.preampDb}dB", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(40.dp))
+                }
+
+                // 5-band parametric EQ sliders (60Hz, 230Hz, 910Hz, 3.6k, 14k)
+                AudioEqState.FIVE_BAND_LABELS.forEachIndexed { idx, label ->
+                    val gain = state.audioEq.fiveBandDb.getOrElse(idx) { 0 }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("${label}Hz", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(42.dp))
+                        Text(label, style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(46.dp))
                         Slider(
                             value = gain.toFloat(),
                             onValueChange = { v ->
-                                val next = state.audioEq.bandsDb.toMutableList()
+                                val next = state.audioEq.fiveBandDb.toMutableList()
+                                while (next.size < 5) next.add(0)
                                 next[idx] = v.toInt()
-                                onUpdateAudioEq(state.audioEq.copy(bandsDb = next))
+                                onUpdateAudioEq(
+                                    state.audioEq.copy(
+                                        eqPreset = com.aether.player.core.model.AudioEqPreset.CUSTOM,
+                                        fiveBandDb = next,
+                                    ),
+                                )
                             },
                             valueRange = -12f..12f,
                             modifier = Modifier.weight(1f),
                         )
-                        Text("${if (gain >= 0) "+" else ""}${gain}dB", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(38.dp))
+                        Text("${if (gain >= 0) "+" else ""}${gain}dB", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(40.dp))
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = presetName,
-                        onValueChange = { presetName = it },
-                        placeholder = { Text("Preset name…") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Button(
-                        onClick = { onSaveCustomEq(presetName); presetName = "" },
-                        enabled = presetName.isNotBlank(),
-                    ) { Text("Save") }
-                }
-                OutlinedButton(onClick = { onUpdateAudioEq(state.audioEq.copy(bandsDb = List(10) { 0 })) }, modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = {
+                        onUpdateAudioEq(
+                            state.audioEq.copy(
+                                eqPreset = com.aether.player.core.model.AudioEqPreset.FLAT,
+                                fiveBandDb = List(5) { 0 },
+                                preampDb = 0,
+                                nightMode = false,
+                            ),
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Text("Reset EQ Flat")
                 }
             }

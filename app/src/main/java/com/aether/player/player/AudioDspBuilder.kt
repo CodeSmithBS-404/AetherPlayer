@@ -77,13 +77,29 @@ object AudioDspBuilder {
             needsLimiter = true
         }
 
-        // 6. Interactive 10-Band Parametric Equalizer (32Hz..16kHz)
+        // 6. Real-time Parametric Equalizer (5-band Q=1.2 + optional Preamp + legacy 10-band compatibility)
         if (state.enabled) {
-            AudioEqState.FREQUENCIES.forEachIndexed { idx, freq ->
-                val gain = state.bandsDb.getOrElse(idx) { 0 }.coerceIn(-12, 12)
-                if (gain != 0) {
-                    nodes.add("equalizer=f=$freq:width_type=o:width=1:g=$gain")
-                    if (gain > 0) needsLimiter = true
+            val preamp = state.preampDb.coerceIn(-12, 12)
+            if (preamp != 0) {
+                nodes.add("volume=${preamp}dB")
+                if (preamp > 0) needsLimiter = true
+            }
+            val hasFiveBand = state.fiveBandDb.any { it != 0 }
+            if (hasFiveBand) {
+                AudioEqState.FIVE_BAND_FREQUENCIES.forEachIndexed { idx, freq ->
+                    val gain = state.fiveBandDb.getOrElse(idx) { 0 }.coerceIn(-12, 12)
+                    if (gain != 0) {
+                        nodes.add("equalizer=f=$freq:t=q:w=1.2:g=$gain")
+                        if (gain > 0) needsLimiter = true
+                    }
+                }
+            } else {
+                AudioEqState.FREQUENCIES.forEachIndexed { idx, freq ->
+                    val gain = state.bandsDb.getOrElse(idx) { 0 }.coerceIn(-12, 12)
+                    if (gain != 0) {
+                        nodes.add("equalizer=f=$freq:width_type=o:width=1:g=$gain")
+                        if (gain > 0) needsLimiter = true
+                    }
                 }
             }
         }

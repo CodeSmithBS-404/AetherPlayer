@@ -20,8 +20,8 @@ android {
         applicationId = "com.codesmith.aetherplayer"
         minSdk = 26
         targetSdk = 37
-        versionCode = 119
-        versionName = "3.0.1"
+        versionCode = 121
+        versionName = "3.0.3"
 
         externalNativeBuild {
             cmake {
@@ -178,6 +178,7 @@ dependencies {
     implementation(libs.libmpv)
     implementation(libs.androidx.profileinstaller)
     implementation(libs.oboe)
+    implementation(libs.androidx.media)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

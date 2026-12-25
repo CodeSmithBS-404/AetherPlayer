@@ -338,18 +338,34 @@ data class VideoEqState(
 )
 
 @Immutable
+enum class AudioEqPreset(val label: String, val bandsDb: List<Int>, val nightMode: Boolean = false) {
+    FLAT("Flat", listOf(0, 0, 0, 0, 0)),
+    CINEMA("Cinema", listOf(4, 2, -1, 2, 3)),
+    BASS_BOOST("Bass Boost", listOf(7, 5, 0, 0, 1)),
+    VOCAL("Vocal / Dialogue", listOf(-2, 0, 5, 4, 1)),
+    TREBLE("Treble", listOf(-1, 0, 1, 4, 6)),
+    NIGHT_MODE("Night Mode", listOf(-1, 0, 3, 2, 0), nightMode = true),
+    CUSTOM("Custom", listOf(0, 0, 0, 0, 0)),
+}
+
+@Immutable
 data class AudioEqState(
     val enabled: Boolean = false,
     val dspPreset: AudioDspPreset = AudioDspPreset.STUDIO_PURE,
+    val eqPreset: AudioEqPreset = AudioEqPreset.FLAT,
+    val preampDb: Int = 0,
     val nightMode: Boolean = false,
     val monoDownmix: Boolean = false,
     val stereoDownmix: Boolean = true,
     val dialogueBoostDb: Int = 0,
     val bassBoost: Int = 0,
     val soundstageWidth: Int = 0,
+    val fiveBandDb: List<Int> = List(5) { 0 },
     val bandsDb: List<Int> = List(10) { 0 },
 ) {
     companion object {
+        val FIVE_BAND_FREQUENCIES = listOf(60, 230, 910, 3600, 14000)
+        val FIVE_BAND_LABELS = listOf("60Hz", "230Hz", "910Hz", "3.6k", "14k")
         val FREQUENCIES = listOf(32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
         val LABELS = listOf("32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
     }
@@ -434,6 +450,11 @@ data class AppSettings(
     val hwdecMode: HwDecMode = HwDecMode.HW_PLUS,
     val audioOutputMode: AudioOutputMode = AudioOutputMode.AUDIOTRACK,
     val audioDspPreset: AudioDspPreset = AudioDspPreset.STUDIO_PURE,
+    val audioEqEnabled: Boolean = false,
+    val audioEqPreset: AudioEqPreset = AudioEqPreset.FLAT,
+    val audioEqFiveBandDb: List<Int> = List(5) { 0 },
+    val audioEqPreampDb: Int = 0,
+    val audioNightMode: Boolean = false,
     val oledAccent: OledAccent = OledAccent.CYAN,
     val themeMode: AppThemeMode = AppThemeMode.OLED_BLACK,
     val autoAiUpscale: Boolean = true,

@@ -129,10 +129,13 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     private var directFocusRequest: AudioFocusRequest? = null
     private var audioFocusRequestedAtMs: Long = 0L
     private var pausedByTransientFocusLoss: Boolean = false
+    private val focusGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var activeFocusToken: Long = 0L
     private var stallRecoveryStep: Int = 0
 
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        // Ignore stale initial callbacks immediately after startup or when AetherPlaybackService owns focus
+    private fun buildFocusListener(token: Long) = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        // Ignore stale callbacks from an abandoned AudioFocusRequest / previous player teardown
+        if (token != activeFocusToken) return@OnAudioFocusChangeListener
         if (AetherPlaybackEngine.isBackgroundMode.value) return@OnAudioFocusChangeListener
         if (SystemClock.elapsedRealtime() - audioFocusRequestedAtMs < 600L) return@OnAudioFocusChangeListener
         when (focusChange) {
@@ -141,8 +144,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
                 withLiveEngine { it.setPropertyBoolean("pause", true) }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                val isPaused = withLiveEngine { it.getPropertyBoolean("pause") } ?: true
-                if (!isPaused) {
+                if (!cachedPaused) {
                     pausedByTransientFocusLoss = true
                     withLiveEngine { it.setPropertyBoolean("pause", true) }
                 }
@@ -239,6 +241,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
 
     /** Releases the engine's direct AudioFocusRequest cleanly (e.g., before handing off to AetherPlaybackService). */
     fun abandonDirectAudioFocus() {
+        activeFocusToken = -1L
         val req = directFocusRequest ?: return
         directFocusRequest = null
         runCatching { audioManager?.abandonAudioFocusRequest(req) }
@@ -252,13 +255,16 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         }
     }
 
-    /** Ensures Android AudioFocus is granted (`USAGE_MEDIA`) before playback unpauses. */
+    /** Ensures Android AudioFocus is granted (`USAGE_MEDIA`) tagged with a unique generation token. */
     fun ensureAudioFocus(isMusic: Boolean) {
         if (AetherPlaybackEngine.isBackgroundMode.value) return
         val mgr = audioManager ?: return
         runCatching {
-            // Abandon any prior request so AudioManager listeners never leak across Play/Pause or track switches
-            directFocusRequest?.let { mgr.abandonAudioFocusRequest(it) }
+            val old = directFocusRequest
+            val newToken = focusGeneration.incrementAndGet()
+            activeFocusToken = newToken
+            pausedByTransientFocusLoss = false
+            old?.let { mgr.abandonAudioFocusRequest(it) }
             audioFocusRequestedAtMs = SystemClock.elapsedRealtime()
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -266,7 +272,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
                 .build()
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(attrs)
-                .setOnAudioFocusChangeListener(audioFocusListener)
+                .setOnAudioFocusChangeListener(buildFocusListener(newToken))
                 .setWillPauseWhenDucked(false)
                 .build()
             directFocusRequest = req
@@ -326,7 +332,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         instance.setOptionString("demuxer-lavf-analyzeduration", "0.5")
         instance.setOptionString("demuxer-lavf-probesize", "2097152")
 
-        // Crisp high-bit-depth scaling & HDR tone-mapping (bt.2446a on Vulkan gpu-next, hable on GLES vo=gpu)
+        // Crisp high-bit-depth scaling & HDR tone-mapping (hdr-compute-peak enabled ONLY on gpu-next Vulkan)
         instance.setOptionString("scale", "ewa_lanczossharp")
         instance.setOptionString("dscale", "mitchell")
         instance.setOptionString("cscale", "spline36")
@@ -334,16 +340,13 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         instance.setOptionString("sigmoid-upscaling", "yes")
         instance.setOptionString("dither-depth", "auto")
         instance.setOptionString("tone-mapping", activeToneMapping)
-        if (hasVulkan) {
-            instance.setOptionString("hdr-compute-peak", "yes")
-        }
+        instance.setOptionString("hdr-compute-peak", if (hasVulkan) "yes" else "no")
         instance.setOptionString("deband", "yes")
         instance.setOptionString("deband-iterations", "2")
         instance.setOptionString("deband-threshold", "48")
 
-        // Fast chapter/seek response & zero underrun clicks/pops during rapid seeks
+        // Fast chapter/seek response (NO audio-stream-silence: prevents aaudio warning & idle battery drain)
         instance.setOptionString("hr-seek", "no")
-        instance.setOptionString("audio-stream-silence", "yes")
 
         // Low-latency audio tuned from Oboe native burst probe (aaudio primary when supported)
         val audioProfile = AetherNativeBridge.probeHardwareAudioProfile()
@@ -514,14 +517,28 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     fun isInChapterSkipGrace(graceMs: Long = 3000L): Boolean =
         lastChapterSkipAtMs > 0L && (SystemClock.elapsedRealtime() - lastChapterSkipAtMs) < graceMs
 
-    /** Logs `hwdec-current` once per loaded file under tag `AetherPlaybackEngine` and returns it. */
-    fun logHwdecCurrentOnFileLoaded(): String {
-        val hw = withLiveEngine { it.getPropertyString("hwdec-current") }.orEmpty().ifBlank { "no" }
+    /** Reconciles HDR tone-mapping & compute-peak against actual `current-vo` (no vo=gpu warning spam). */
+    fun reconcileHdrOptionsForActiveVo() {
+        withLiveEngine { instance ->
+            synchronized(lifecycleLock) {
+                val curVo = runCatching { instance.getPropertyString("current-vo") }.getOrNull().orEmpty()
+                if (curVo.isNotBlank()) {
+                    val isVulkanGpuNext = curVo == "gpu-next" && usingVulkanBackend
+                    activeToneMapping = if (isVulkanGpuNext) "bt.2446a" else "hable"
+                    runCatching { setStringIfChanged(instance, "hdr-compute-peak", if (isVulkanGpuNext) "yes" else "no") }
+                    runCatching { setStringIfChanged(instance, "tone-mapping", activeToneMapping) }
+                    Log.i("AetherPlaybackEngine", "Active current-vo=$curVo -> hdr-compute-peak=${if (isVulkanGpuNext) "yes" else "no"} tone-mapping=$activeToneMapping")
+                }
+            }
+        }
+    }
+
+    /** Logs `file-loaded` without synchronously reading unavailable `hwdec-current`. */
+    fun logFileLoadedState() {
         if (!hwdecLoggedForCurrentMedia) {
             hwdecLoggedForCurrentMedia = true
-            Log.i("AetherPlaybackEngine", "file-loaded hwdec-current=$hw")
+            Log.i("AetherPlaybackEngine", "file-loaded vo=$activeVoName gpu-api=$activeGpuApiName (observing hwdec-current asynchronously)")
         }
-        return hw
     }
 
     /** Steps down decoder only when genuinely frozen (never during seeks or chapter skips). */
@@ -1106,6 +1123,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     fun durationFlow(): Flow<Double?> = mpv?.doublePropertyFlow("duration") ?: emptyFlow()
     fun hwdecCurrentFlow(): Flow<String?> = mpv?.stringPropertyFlow("hwdec-current") ?: emptyFlow()
     fun videoFpsFlow(): Flow<Double?> = mpv?.doublePropertyFlow("container-fps") ?: emptyFlow()
+    fun estimatedVfFpsFlow(): Flow<Double?> = mpv?.doublePropertyFlow("estimated-vf-fps") ?: emptyFlow()
     fun trackListFlow(): Flow<MpvNode> = mpv?.nodePropertyFlow("track-list") ?: emptyFlow()
     fun chapterListFlow(): Flow<MpvNode> = mpv?.nodePropertyFlow("chapter-list") ?: emptyFlow()
     fun currentChapterFlow(): Flow<Long?> = mpv?.nodePropertyFlow("chapter")?.let { flow ->

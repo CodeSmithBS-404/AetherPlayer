@@ -88,6 +88,7 @@ import com.aether.player.core.model.OrientationDecision
 import com.aether.player.core.model.ScreenLockMode
 import com.aether.player.core.util.Formatters
 import com.aether.player.player.AetherPlaybackEngine
+import com.aether.player.player.PlayerSheet
 import com.aether.player.player.PlayerViewModel
 import com.aether.player.ui.theme.OledBlack
 import androidx.compose.ui.platform.LocalConfiguration
@@ -561,7 +562,42 @@ fun PlayerScreen(
             }
         }
 
-        if (!isInPipMode) {
+        if (!isInPipMode && state.isAudioOnly) {
+            val artist by viewModel.audioArtist.collectAsStateWithLifecycle()
+            val album by viewModel.audioAlbum.collectAsStateWithLifecycle()
+            AudioPlayerView(
+                state = state,
+                positionFlow = viewModel.positionSec,
+                artworkFlow = viewModel.audioArtwork,
+                artistText = artist,
+                albumText = album,
+                onMinimize = { exitWithTransition(onBack) },
+                onOpenQueue = { viewModel.openSheet(PlayerSheet.QUEUE) },
+                onTogglePlayPause = viewModel::togglePlayPause,
+                onSeekTo = viewModel::seekTo,
+                onSeekBy = viewModel::seekBy,
+                onPrev = { viewModel.playAdjacentVideo(-1) },
+                onNext = { viewModel.playAdjacentVideo(1) },
+                onOpenSheet = viewModel::openSheet,
+            )
+            when (state.activeSheet) {
+                PlayerSheet.AUDIO -> AudioSuiteSheet(
+                    state = state,
+                    onSelectAudio = viewModel::selectAudioTrack,
+                    onSelectDspPreset = viewModel::setAudioDspPreset,
+                    onAudioDelayChange = { viewModel.setAudioDelayMs(it) },
+                    onSaveBtProfile = viewModel::saveCurrentBluetoothProfile,
+                    onUpdateAudioEq = viewModel::updateAudioEq,
+                    onSaveCustomEq = viewModel::saveCustomEqPreset,
+                    onBoostVolumeChange = viewModel::setBoostVolumePercent,
+                    onDismiss = viewModel::closeSheet,
+                )
+                PlayerSheet.SPEED -> SpeedSheet(state.speed, viewModel::setSpeed, viewModel::closeSheet)
+                PlayerSheet.QUEUE -> VideoQueueSheet(state.mediaKey, { v -> viewModel.playVideoFromQueue(v) }, viewModel::closeSheet)
+                PlayerSheet.SLEEP_TIMER -> SleepTimerSheet(state, viewModel::setSleepTimerMinutes, viewModel::toggleSleepAtEndOfVideo, viewModel::closeSheet)
+                else -> Unit
+            }
+        } else if (!isInPipMode) {
             PlayerHud(
                 state = state,
                 positionFlow = viewModel.positionSec,

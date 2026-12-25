@@ -147,7 +147,7 @@ data class PlayerUiState(
                 UpscalePreset.AI_CINEMA -> "CNN"
                 UpscalePreset.AI_ANIME -> "A4K"
             }
-            val fpsPart = if (fps >= 1.0) "${fps.toInt()}fps" else ""
+            val fpsPart = if (fps >= 1.0) "${kotlin.math.round(fps).toInt()}fps" else ""
             return listOf(mode, up, fpsPart).filter { it.isNotEmpty() }.joinToString(" • ")
         }
 
@@ -203,6 +203,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile private var hasEmbeddedChapters: Boolean = false
     private val scrubExtractor = ScrubThumbnailExtractor(app)
     val scrubPreviewBitmap: StateFlow<android.graphics.Bitmap?> = scrubExtractor.previewBitmap
+    private val _audioArtwork = MutableStateFlow<android.graphics.Bitmap?>(null)
+    val audioArtwork: StateFlow<android.graphics.Bitmap?> = _audioArtwork.asStateFlow()
+    private val _audioArtist = MutableStateFlow("")
+    val audioArtist: StateFlow<String> = _audioArtist.asStateFlow()
+    private val _audioAlbum = MutableStateFlow("")
+    val audioAlbum: StateFlow<String> = _audioAlbum.asStateFlow()
     @Volatile private var prefetchTriggeredForKey: String = ""
     private var activeSurface: Surface? = null
     private var speedBeforeHold: Double = 1.0
@@ -212,6 +218,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile private var lastChapterSkipElapsedMs: Long = 0L
     @Volatile private var isSeekingNow: Boolean = false
     @Volatile private var isUserDraggingSeekBar: Boolean = false
+    @Volatile private var userManuallyPaused: Boolean = false
+    @Volatile private var lastPositionUiEmitMs: Long = 0L
     private var surfaceCurtainHoldUntilMs: Long = 0L
     private var explicitExitRequested = false
     private var asyncCleanupStarted = false
@@ -407,7 +415,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     audioDelayMs = pendingRestoreAudioDelayMs,
                     subDelayMs = pendingRestoreSubDelayMs,
                     speed = pendingRestoreSpeed,
-                    audioEq = it.audioEq.copy(dspPreset = latestSettings.audioDspPreset),
+                    isPaused = false,
+                    audioEq = it.audioEq.copy(
+                        enabled = latestSettings.audioEqEnabled,
+                        dspPreset = latestSettings.audioDspPreset,
+                        eqPreset = latestSettings.audioEqPreset,
+                        fiveBandDb = latestSettings.audioEqFiveBandDb,
+                        preampDb = latestSettings.audioEqPreampDb,
+                        nightMode = latestSettings.audioNightMode,
+                    ),
                     upscalePreset = latestSettings.upscalePreset,
                     upscaleStrength = latestSettings.upscaleStrength,
                     effectiveUpscalePreset = initialEff,
@@ -421,6 +437,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
 
+            userManuallyPaused = false
             engine.resetVideoTrackAuto()
             engine.ensureAudioFocus(audioOnly)
             if (!audioOnly) engine.setSubVisibility(false)
@@ -438,8 +455,28 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             hasEmbeddedChapters = false
             if (!audioOnly && !isVault) {
                 scrubExtractor.prepare(targetUri, videoItem?.filePath)
+                _audioArtwork.value = null
+                _audioArtist.value = ""
+                _audioAlbum.value = ""
             } else {
                 scrubExtractor.resetSource()
+                if (audioOnly) {
+                    viewModelScope.launch {
+                        val meta = AudioArtworkExtractor.extractAudioMetadata(
+                            context = app,
+                            uriString = targetUri,
+                            filePathHint = videoItem?.filePath,
+                            fallbackTitle = displayTitle,
+                        )
+                        _audioArtwork.value = meta.artwork
+                        _audioArtist.value = meta.artist
+                        _audioAlbum.value = meta.album
+                        if (meta.title.isNotBlank()) {
+                            _uiState.update { it.copy(title = meta.title) }
+                        }
+                        pushMediaNotificationService(isPlaying = !_uiState.value.isPaused)
+                    }
+                }
             }
             if (!audioOnly) {
                 startRenderWatchdog()
@@ -538,6 +575,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 engine.updateObservedPaused(paused)
                 _uiState.update { it.copy(isPaused = paused) }
                 AetherPlaybackEngine.updatePlaying(!paused)
+                pushMediaNotificationService(isPlaying = !paused)
                 if (paused) {
                     autoHideJob?.cancel()
                     persistPlaybackState()
@@ -577,6 +615,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update { it.copy(fps = fps) }
                     activeSurface?.let { surf ->
                         engine.applyDisplayFrameRate(surf, fps, _uiState.value.settings.autoMatchFrameRate)
+                    }
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            engine.estimatedVfFpsFlow().filterNotNull().distinctUntilChanged().collect { estFps ->
+                if (estFps > 0.0 && _uiState.value.fps <= 0.0) {
+                    engine.updateObservedVideoFps(estFps)
+                    _uiState.update { it.copy(fps = estFps) }
+                    activeSurface?.let { surf ->
+                        engine.applyDisplayFrameRate(surf, estFps, _uiState.value.settings.autoMatchFrameRate)
                     }
                 }
             }
@@ -672,15 +722,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 when (event) {
                     is MpvPlayerEvent.FileLoaded -> {
                         engine.markFileLoaded()
+                        engine.logFileLoadedState()
                         viewModelScope.launch(Dispatchers.IO) {
-                            val settledHw = engine.logHwdecCurrentOnFileLoaded()
-                            _uiState.update {
-                                it.copy(
-                                    isLoading = false,
-                                    hwdecLabel = settledHw.ifBlank { it.hwdecLabel },
-                                )
-                            }
+                            engine.reconcileHdrOptionsForActiveVo()
                         }
+                        _uiState.update { it.copy(isLoading = false) }
                         // Reset `start` to "none" immediately after loading so subsequent reloads/seeks never jump
                         engine.resetStartProperty()
                         if (applySavedTracksOnLoad) {
@@ -700,6 +746,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                             if (pendingRestoreSubDelayMs != 0L) engine.setSubDelayMs(pendingRestoreSubDelayMs)
                             if (pendingRestoreSpeed != 1.0) engine.setSpeed(pendingRestoreSpeed)
                         }
+                        // Guarantee playback resumes cleanly from History/Continue Watching unless user manually paused
+                        if (!userManuallyPaused) {
+                            engine.ensureAudioFocus(_uiState.value.isAudioOnly)
+                            engine.setPaused(false)
+                            _uiState.update { it.copy(isPaused = false) }
+                        }
+                        pushMediaNotificationService(isPlaying = !userManuallyPaused)
+                        // Apply persisted 5-band parametric EQ & Night Mode cleanly on every video open
+                        engine.setAudioEqState(_uiState.value.audioEq)
                         val route = btMonitor.refreshNow()
                         _uiState.value.settings.bluetoothProfiles
                             .firstOrNull { it.deviceKey == route.deviceKey }
@@ -724,7 +779,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                             applyAutoUpscaleWithCache()
                             startStallWatchdog()
                             scheduleFirstFrameFallbackReveal()
-                            maybeGenerateAutoChapters()
+                            // Allow chapter-list ~500ms to settle before deciding whether auto-chapters are needed
+                            viewModelScope.launch {
+                                delay(500L)
+                                if (!hasEmbeddedChapters && _uiState.value.chapters.isEmpty()) {
+                                    maybeGenerateAutoChapters()
+                                }
+                            }
                         } else {
                             revealFirstFrame()
                         }
@@ -873,16 +934,27 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val h = liveParams?.height?.takeIf { it > 0 } ?: s.videoHeight
         viewModelScope.launch {
             val cached = if (key.isNotBlank()) withContext(Dispatchers.IO) { upscaleCacheDao.get(key) } else null
+            val pm = app.getSystemService(android.os.PowerManager::class.java)
+            val thermalHot = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                (pm?.currentThermalStatus ?: 0) >= android.os.PowerManager.THERMAL_STATUS_MODERATE
+            val powerSave = pm?.isPowerSaveMode == true
+            val dm = app.resources.displayMetrics
             val resolved: UpscalePreset = if (settings.upscalePreset != UpscalePreset.OFF && settings.upscalePreset != UpscalePreset.AI_AUTO) {
                 settings.upscalePreset
+            } else if (thermalHot || powerSave) {
+                UpscalePreset.OFF
             } else if (cached != null) {
                 runCatching { UpscalePreset.valueOf(cached.preset) }.getOrNull() ?: UpscalePreset.AI_CINEMA
             } else {
-                when {
-                    h >= 2160 || w >= 3840 -> UpscalePreset.OFF
-                    h >= 1440 || w >= 2560 -> UpscalePreset.AI_BALANCED_HD
-                    else -> UpscalePreset.AI_CINEMA // Both 720p and 1080p get FSR + CAS
-                }
+                aiGovernor.resolveEffectivePreset(
+                    requested = UpscalePreset.AI_AUTO,
+                    sourceWidth = w,
+                    sourceHeight = h,
+                    displayWidth = maxOf(dm.widthPixels, dm.heightPixels),
+                    displayHeight = minOf(dm.widthPixels, dm.heightPixels),
+                    isThermalThrottling = thermalHot,
+                    isPowerSaveMode = powerSave,
+                )
             }
             engine.applyUpscalePreset(resolved, sourceHeight = h, strength = settings.upscaleStrength, sourceFps = s.fps)
             _uiState.update { it.copy(effectiveUpscalePreset = resolved, upscaleStrength = settings.upscaleStrength) }
@@ -966,7 +1038,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         firstFrameRevealJob?.cancel()
                         revealFirstFrame()
                     }
-                    if (!isUserDraggingSeekBar && android.os.SystemClock.elapsedRealtime() >= seekLockUntilMs) {
+                    // Throttle UI time-pos recompositions to ~3Hz when HUD is visible, and stop completely when hidden
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    val hudVisible = _uiState.value.isHudVisible
+                    if (hudVisible && !isUserDraggingSeekBar && nowMs >= seekLockUntilMs && nowMs - lastPositionUiEmitMs >= 300L) {
+                        lastPositionUiEmitMs = nowMs
                         _positionSec.value = pos
                         val chapters = _uiState.value.chapters
                         val chIdx = if (chapters.size > 1 && !engine.isInChapterSkipGrace(1200L)) {
@@ -1246,6 +1322,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     repo.savePlaybackState(key, posMs, durMs, aid, sid, audioDelayMs, subDelayMs, aspect, speed)
                 }
                 if (!bgController.isBackgroundServiceActive && !bgController.isAudioOnly) {
+                    AetherMediaPlaybackService.stop(app)
                     AetherPlaybackEngine.releaseEngine()
                 }
             }
@@ -1321,6 +1398,27 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var seekLockUntilMs: Long = 0L
     private var lastKeyframeSeekMs: Long = 0L
 
+    private fun pushMediaNotificationService(isPlaying: Boolean) {
+        val st = _uiState.value
+        val uri = engine.currentMediaUri.orEmpty().ifBlank { st.filePath }
+        if (st.mediaKey.isBlank() || uri.isBlank()) return
+        AetherMediaPlaybackService.startOrUpdate(
+            context = app,
+            mediaKey = st.mediaKey,
+            uri = uri,
+            filePathHint = st.filePath.takeIf { it.isNotBlank() },
+            title = st.title,
+            artist = _audioArtist.value,
+            album = _audioAlbum.value,
+            durationMs = (st.durationSec * 1000.0).toLong().coerceAtLeast(0L),
+            positionMs = (_positionSec.value * 1000.0).toLong().coerceAtLeast(0L),
+            speed = st.speed.toFloat(),
+            isPlaying = isPlaying,
+            isAudioOnly = st.isAudioOnly,
+            isVault = AetherPlaybackEngine.isActiveVault.value,
+        )
+    }
+
     fun onSeekDragStateChanged(dragging: Boolean) {
         isUserDraggingSeekBar = dragging
         if (!dragging) {
@@ -1365,7 +1463,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun togglePlayPause() { viewModelScope.launch { engine.togglePlayPause(); scheduleAutoHide() } }
+    fun togglePlayPause() {
+        val willPause = !_uiState.value.isPaused
+        userManuallyPaused = willPause
+        viewModelScope.launch { engine.togglePlayPause(); scheduleAutoHide() }
+    }
 
     /** Exact seek on release / tap with 450 ms settle lock preventing thumb snap-back. */
     fun seekTo(seconds: Double) {
@@ -1376,6 +1478,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             engine.seekExactNow(safe)
         }
+        pushMediaNotificationService(isPlaying = !_uiState.value.isPaused)
         scheduleAutoHide()
     }
 
@@ -1529,6 +1632,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun setSpeed(speed: Double) {
         val clamped = speed.coerceIn(0.25, 4.0)
         _uiState.update { it.copy(speed = clamped) }
+        pushMediaNotificationService(isPlaying = !_uiState.value.isPaused)
         viewModelScope.launch { engine.setSpeed(clamped); showToast(String.format(Locale.US, "%.2gx", clamped)) }
     }
 
@@ -1749,7 +1853,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
     }
-    fun updateAudioEq(eq: AudioEqState) { _uiState.update { it.copy(audioEq = eq) }; viewModelScope.launch { engine.setAudioEqState(eq) } }
+    fun updateAudioEq(eq: AudioEqState) {
+        _uiState.update { it.copy(audioEq = eq) }
+        viewModelScope.launch {
+            engine.setAudioEqState(eq)
+            prefs.setAudioEqState(
+                enabled = eq.enabled,
+                preset = eq.eqPreset,
+                fiveBandDb = eq.fiveBandDb,
+                preampDb = eq.preampDb,
+                nightMode = eq.nightMode,
+            )
+        }
+    }
     fun updateVideoEq(eq: VideoEqState) { _uiState.update { it.copy(videoEq = eq) }; viewModelScope.launch { engine.applyVideoEq(eq) } }
 
     fun setUpscalePreset(preset: UpscalePreset) {

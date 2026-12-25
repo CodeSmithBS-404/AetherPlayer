@@ -160,6 +160,15 @@ fun AudioMiniPlayerBar(
                         isVault = isVault,
                         mediaKey = activeMediaKey,
                     )
+                } else if (activeMediaKey.isNotBlank() && activeUri.isNotBlank()) {
+                    PlayerActivity.launchStream(
+                        context = context,
+                        uri = activeUri,
+                        title = activeTitle,
+                        isAudioOnly = true,
+                        isVault = isVault,
+                        mediaKey = activeMediaKey,
+                    )
                 } else {
                     AudioQueueManager.expandFullPlayer()
                 }

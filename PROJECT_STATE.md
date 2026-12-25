@@ -1,7 +1,7 @@
 # AetherPlayer — Project State
 
 **Last Updated:** 2026-12-26  
-**Current Version:** `3.0.1` (`versionCode = 119`)  
+**Current Version:** `3.0.3` (`versionCode = 121`)  
 **Canonical Application ID:** `com.codesmith.aetherplayer` (must remain unchanged across all builds to preserve in-place updates, permissions, and watch history)  
 **Namespace:** `com.aether.player`  
 **SDK Targets:** `minSdk = 26`, `compileSdk = 37` (minor 2), `targetSdk = 37`
@@ -17,10 +17,17 @@
     - `computeOptimalDisplayRefreshRate(videoFps, supportedRates)`: Locks cinema framerates (`23.976/24fps → 120Hz/96Hz`, `25fps → 100Hz`, `30fps → 120Hz`) on API 30+ via `Surface.setFrameRate`.
     - `monotonicNanos()`: `std::chrono::steady_clock` high-precision timing.
 - **Vulkan-First GPU Pipeline (`MpvPlayerEngine.kt`, `io.github.midasvo:libmpv:1.5.1`):**
-  - Prefers **`vo=gpu-next` + `gpu-api=vulkan` + `gpu-context=androidvk` + `tone-mapping=bt.2446a` + `hdr-compute-peak=yes`**, with automatic safe fallback to **`vo=gpu` + `gpu-api=opengl` + `gpu-context=android` + `tone-mapping=hable`**.
+  - Prefers **`vo=gpu-next` + `gpu-api=vulkan` + `gpu-context=androidvk`**, reconciling actual `current-vo` via `reconcileHdrOptionsForActiveVo()`: enables **`hdr-compute-peak=yes` + `tone-mapping=bt.2446a`** only on Vulkan `gpu-next`, and **`hdr-compute-peak=no` + `tone-mapping=hable`** on OpenGL ES `vo=gpu` (zero warning spam).
   - Persistent disk shader cache at `cacheDir/mpv_shaders`.
-  - Pre-surface safe `hwdec=mediacodec-copy`, promoted to `hwdec=mediacodec,mediacodec-copy` only after `ANativeWindow` verification.
-  - `ao=aaudio,audiotrack` (when supported), `audio-stream-silence=yes`, `hr-seek=no`, and Oboe-tuned `audio-buffer`.
+  - Pre-surface safe `hwdec=mediacodec-copy`, promoted to zero-copy `hwdec=mediacodec,mediacodec-copy` only after `ANativeWindow` verification.
+  - Removed `--audio-stream-silence=yes` (fixes `ao/aaudio` warning, pause/resume glitches, and idle battery drain); uses generation-tagged `AudioFocusRequest` so stale teardown callbacks never auto-pause videos opened from History.
+  - `FileLoaded` forces `pause = false` unless the user manually paused, and removes synchronous `getPropertyString("hwdec-current")` (observes asynchronously via `hwdecCurrentFlow()`).
+  - Cinema FPS rounds cleanly via `round()` (`23.976 → 24fps`, `29.97 → 30fps`, `59.94 → 60fps`) with `estimated-vf-fps` fallback.
+- **5-Band Parametric Audio Equalizer (`AudioDspBuilder.kt`, `PlayerSheets.kt`, `UserPreferences.kt`):**
+  - Bands: `60Hz`, `230Hz`, `910Hz`, `3.6k`, `14k` (`t=q:w=1.2`, `-12..+12 dB`) + Preamp + Night Mode (`dynaudnorm=f=150:g=15`) + built-in presets (`Flat`, `Cinema`, `Bass Boost`, `Vocal / Dialogue`, `Treble`, `Night Mode`, `Custom`), persisted across launches and auto-applied on `FileLoaded`.
+- **Battery Efficiency:**
+  - `time-pos` UI updates throttled to `~3 Hz` when HUD is visible and completely suspended when HUD is hidden (`isHudVisible == false`).
+  - `AiUpscaleGovernor` skips heavy GPU shaders when `AI_AUTO` detects native/higher resolution, thermal throttling, or Battery Saver mode.
 - **Stall Watchdog & Reliable Chapter Seek Sync:**
   - Ignores active seeks, buffering, EOF, paused state, and a `3000 ms` grace window after any chapter skip.
   - Non-looping chapter skips use `O(log N)` `ChapterSegmentIndex` binary search; when paused, run `seek <target> absolute+keyframes` + `frame-step` so the new frame paints immediately.
@@ -48,10 +55,15 @@
 ---
 
 ## 5. Build, ProfileInstaller, R8 & GitHub Releases
-- **Canonical Versioning:** Single source of truth in `app/build.gradle.kts` (`versionCode = 119`, `versionName = "3.0.1"`).
+- **Canonical Versioning:** Single source of truth in `app/build.gradle.kts` (`versionCode = 121`, `versionName = "3.0.3"`).
+- **Full-Screen Audio Player & Persistent `MediaSessionCompat` Service:**
+  - `AudioArtworkExtractor.kt`: Extracts embedded cover art, title/artist/album (Scoped Storage `openFileDescriptor` → file path → URI fallback), folder art (`cover.jpg`/`folder.jpg`/`album.jpg`), and video poster frames for Control Center cards.
+  - `AudioPlayerView.kt`: Dedicated Quantum Obsidian full-screen portrait Audio Player UI inside `PlayerScreen.kt` (leaving `PlayerHud.kt` completely untouched) with ambient radial glow, rounded-square album art / Æ emblem, seek bar, `Prev`/`-10s`/`Play-Pause`/`+10s`/`Next`, and quick-action pills for EQ, Speed, Repeat/Shuffle, and Sleep Timer.
+  - `AetherMediaPlaybackService.kt`: Active `MediaSessionCompat` + `MediaStyle` foreground service (`androidx.media:media:1.7.0`, `aether_media_playback` `IMPORTANCE_LOW` silent channel) for **both video & audio**, pushing rich `MediaMetadataCompat` (with artwork/video poster), live `PlaybackStateCompat`, and Prev/Play-Pause/Next compact notification actions.
+  - `MainActivity.kt` requests `POST_NOTIFICATIONS` on Android 13+ (API 33+).
 - **Auto-Chapter Detection Engine (`AutoChapterGenerator.kt` + C++20 Scorer):**
-  - Triggers ONLY when `0` embedded chapters exist, duration `>= 300s` (5 min), and `AppSettings.autoChaptersEnabled == true` (default ON, toggle + clear cache button in `SettingsScreen.kt`).
-  - Samples scaled `96x54` keyframes on a cancellable `Dispatchers.IO` coroutine (`12s` for movies `> 45 min`, `5s` for shorter videos), releasing `MediaMetadataRetriever` in `finally`.
+  - Triggers ONLY when `0` embedded chapters exist (waits `500 ms` post-`FileLoaded` for `chapter-list` to settle), duration `>= 300s` (5 min), and `AppSettings.autoChaptersEnabled == true` (default ON, toggle + clear cache button in `SettingsScreen.kt`).
+  - Opens `MediaMetadataRetriever` via Scoped Storage `contentResolver.openFileDescriptor(uri, "r")` first (falling back to file path / URI), logging failures under `AetherPlaybackEngine`, on `Dispatchers.IO` with `THREAD_PRIORITY_BACKGROUND`.
   - Scores inner 65% height (`17.5%` letterbox crop) via C++20 `AetherNativeBridge.scoreFrameLumaAndHist` (fade-to-black + histogram L1 spikes), ignoring first/last `45s`, NMS spacing (`180s`/`90s`), uniform `6–8` segment fallback, always starting `"Scene 1"` at `0.0`.
   - Cached deterministically in `filesDir/auto_chapters_cache/<sha256>.json` for `< 5 ms` repeat loads. Feeds straight into existing seek bar ticks and `< Ch X >` dock without changing `PlayerScreen.kt` / `PlayerHud.kt` layout.
 - **Dependencies:** `com.google.oboe:oboe:1.11.2` (Prefab), `androidx.profileinstaller:profileinstaller:1.4.1`, `io.github.midasvo:libmpv:1.5.1`.
