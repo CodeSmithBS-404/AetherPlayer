@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.WindowManager
 import android.widget.Toast
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lan
@@ -79,6 +81,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -103,6 +106,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.aether.player.AetherApplication
@@ -150,18 +154,14 @@ fun LibraryScreen(
     var bottomTab by rememberSaveable { mutableStateOf(BottomNavTab.LIBRARY) }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
     var hasUpdateBadge by remember { mutableStateOf(false) }
     var infoDialogVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var lastBackPressMs by remember { mutableStateOf(0L) }
 
     val libraryListState = rememberLazyListState()
     val musicListState = rememberLazyListState()
     val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
-
-    // Pause background thumbnail extraction during rapid list flings for locked 120Hz scrolling
-    LaunchedEffect(libraryListState, musicListState) {
-        snapshotFlow { libraryListState.isScrollInProgress || musicListState.isScrollInProgress }
-            .collect { scrolling -> thumbRepo.setFlingPaused(scrolling) }
-    }
 
     val showMiniPlayer = (audioState.currentTrack != null || (!isAudioOnly && isBgMode && activeMediaKey.isNotBlank())) && !audioState.isExpanded
 
@@ -294,16 +294,41 @@ fun LibraryScreen(
     }
 
     val inSubView = state.selectedFolderPath != null || state.selectedSeriesName != null
-    BackHandler(enabled = audioState.isExpanded) { AudioQueueManager.collapseFullPlayer() }
-    BackHandler(enabled = !audioState.isExpanded && state.selectedMusicGroupKey != null && bottomTab == BottomNavTab.MUSIC) { viewModel.closeMusicGroup() }
-    BackHandler(enabled = !audioState.isExpanded && inSubView && bottomTab == BottomNavTab.LIBRARY) { viewModel.closeSubView() }
 
-    Box(modifier = Modifier.fillMaxSize().background(OledBlack)) {
+    // Back button hierarchy (last enabled handler wins in Compose):
+    // 1. Root Library Home -> 2-second double-back exit toast
+    BackHandler(enabled = bottomTab == BottomNavTab.LIBRARY && !inSubView && !searchExpanded && !audioState.isExpanded) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBackPressMs < 2000L) {
+            activity?.finish()
+        } else {
+            lastBackPressMs = now
+            Toast.makeText(context, "Press back again to exit", Toast.LENGTH_SHORT).show()
+        }
+    }
+    // 2. Non-Library tabs (Vault, Music root, Network root) -> return to Library Home
+    BackHandler(enabled = !audioState.isExpanded && bottomTab != BottomNavTab.LIBRARY && !(bottomTab == BottomNavTab.MUSIC && state.selectedMusicGroupKey != null)) {
+        goVideoHome()
+    }
+    // 3. Music subgroup -> close subgroup
+    BackHandler(enabled = !audioState.isExpanded && state.selectedMusicGroupKey != null && bottomTab == BottomNavTab.MUSIC) { viewModel.closeMusicGroup() }
+    // 4. Library search -> collapse search
+    BackHandler(enabled = !audioState.isExpanded && searchExpanded && bottomTab == BottomNavTab.LIBRARY && !inSubView) {
+        searchExpanded = false
+        viewModel.onSearchQueryChange("")
+    }
+    // 5. Library folder/series -> step up to Library root
+    BackHandler(enabled = !audioState.isExpanded && inSubView && bottomTab == BottomNavTab.LIBRARY) { viewModel.closeSubView() }
+    // 6. Full audio player overlay -> collapse overlay
+    BackHandler(enabled = audioState.isExpanded) { AudioQueueManager.collapseFullPlayer() }
+
+    val bgColor = MaterialTheme.colorScheme.background
+    Box(modifier = Modifier.fillMaxSize().background(bgColor)) {
         Scaffold(
-            containerColor = OledBlack,
+            containerColor = bgColor,
             floatingActionButton = {
                 val resumeTarget = state.continueWatching.firstOrNull() ?: state.videos.firstOrNull()
-                if (bottomTab == BottomNavTab.LIBRARY && resumeTarget != null && !audioState.isExpanded) {
+                if (bottomTab == BottomNavTab.LIBRARY && !inSubView && resumeTarget != null && !audioState.isExpanded) {
                     FloatingActionButton(
                         onClick = {
                             AudioQueueManager.setVideoPlaylist(state.videos)
@@ -333,17 +358,20 @@ fun LibraryScreen(
                 }
             },
         ) { innerPadding ->
-            Box(modifier = Modifier.fillMaxSize().padding(innerPadding).background(OledBlack)) {
+            Box(modifier = Modifier.fillMaxSize().padding(innerPadding).background(bgColor)) {
                 when (bottomTab) {
-                    BottomNavTab.NETWORK -> NetworkScreen(onPlayStream = { uri, title -> PlayerActivity.launchStream(context = context, uri = uri, title = title) })
-                    BottomNavTab.VAULT -> VaultScreen()
+                    BottomNavTab.NETWORK -> NetworkScreen(
+                        onPlayStream = { uri, title -> PlayerActivity.launchStream(context = context, uri = uri, title = title) },
+                        onBack = { goVideoHome() },
+                    )
+                    BottomNavTab.VAULT -> VaultScreen(onBack = { goVideoHome() })
                     BottomNavTab.MUSIC -> {
                         if (!hasPermission) PermissionRequestPane(onGrantClick = { permissionLauncher.launch(requiredPermissions) })
                         else MusicContentPane(
                             state = state, listState = musicListState, searchExpanded = searchExpanded, hasUpdateBadge = hasUpdateBadge,
                             onToggleSearch = { searchExpanded = !searchExpanded; if (!searchExpanded) viewModel.onSearchQueryChange("") },
                             onSearchChange = viewModel::onSearchQueryChange,
-                            onMusicTabSelected = viewModel::onMusicTabSelected,
+                            onMusicTabSelected = { tab -> viewModel.onMusicTabSelected(tab); scope.launch { musicListState.scrollToItem(0) } },
                             onOpenMusicGroup = viewModel::openMusicGroup,
                             onCloseMusicGroup = viewModel::closeMusicGroup,
                             onOpenGlobalSort = { showSortSheet = true },
@@ -356,7 +384,8 @@ fun LibraryScreen(
                         else LibraryContentPane(
                             state = state, listState = libraryListState, searchExpanded = searchExpanded, hasUpdateBadge = hasUpdateBadge,
                             onToggleSearch = { searchExpanded = !searchExpanded; if (!searchExpanded) viewModel.onSearchQueryChange("") },
-                            onSearchChange = viewModel::onSearchQueryChange, onTabSelected = viewModel::onTabSelected,
+                            onSearchChange = viewModel::onSearchQueryChange,
+                            onTabSelected = { tab -> viewModel.onTabSelected(tab); scope.launch { libraryListState.scrollToItem(0) } },
                             onToggleViewMode = viewModel::toggleViewMode, onOpenGlobalSort = { showSortSheet = true },
                             onRefresh = { viewModel.refreshLibrary(force = true) }, onOpenFolder = viewModel::openFolder,
                             onOpenSeries = viewModel::openSeries, onCloseSubView = viewModel::closeSubView,
@@ -366,6 +395,8 @@ fun LibraryScreen(
                             onAddToQueue = { video -> AudioQueueManager.appendToQueue(video); Toast.makeText(context, "Added to Up Next queue", Toast.LENGTH_SHORT).show() },
                             onFileInfo = { video -> infoDialogVideo = video },
                             onDeleteVideo = ::deleteMediaItem,
+                            onClearHistory = { showClearHistoryDialog = true },
+                            onRemoveFromHistory = { video -> viewModel.removeFromWatchHistory(video.mediaKey) },
                         )
                     }
                 }
@@ -376,11 +407,34 @@ fun LibraryScreen(
     }
 
     if (showSortSheet) {
+        val isLocalScope = bottomTab == BottomNavTab.LIBRARY && (state.selectedFolderPath != null || state.selectedSeriesName != null)
+        val displayedConfig = if (isLocalScope) state.activeSort else state.globalSort
         GlobalSortSheet(
-            config = state.globalSort,
-            onSelectField = { field -> viewModel.setGlobalSort(field, state.globalSort.direction) },
-            onSelectDirection = { dir -> viewModel.setGlobalSort(state.globalSort.field, dir) },
+            config = displayedConfig,
+            isLocalScope = isLocalScope,
+            hasLocalOverride = isLocalScope && state.hasLocalSortOverride,
+            scopeName = state.selectedFolderName ?: state.selectedSeriesName,
+            onSelectField = { field -> viewModel.applySortField(field) },
+            onSelectDirection = { dir -> viewModel.applySortDirection(dir) },
+            onUseGlobalDefault = { viewModel.useGlobalDefaultSortForCurrentFolder() },
             onDismiss = { showSortSheet = false },
+        )
+    }
+
+    if (showClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = { Text("Clear Watch History?") },
+            text = { Text("Clears all saved resume timestamps and Continue Watching entries. Media files will NOT be deleted.", style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearHistoryDialog = false
+                    viewModel.clearAllWatchHistory()
+                    Toast.makeText(context, "Watch history cleared", Toast.LENGTH_SHORT).show()
+                }) { Text("Clear") }
+            },
+            dismissButton = { TextButton(onClick = { showClearHistoryDialog = false }) { Text("Cancel") } },
         )
     }
 
@@ -414,11 +468,11 @@ private fun FloatingPillBottomBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(28.dp))
-            .background(OledSurface)
-            .border(0.5.dp, OledBorder, RoundedCornerShape(28.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 14.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(26.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(26.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -470,13 +524,46 @@ private fun LibraryContentPane(
     onAddToQueue: (VideoItem) -> Unit,
     onFileInfo: (VideoItem) -> Unit,
     onDeleteVideo: (VideoItem) -> Unit,
+    onClearHistory: () -> Unit,
+    onRemoveFromHistory: (VideoItem) -> Unit,
 ) {
     val subViewTitle = state.selectedFolderName ?: state.selectedSeriesName
+    val subViewKey = state.selectedFolderPath?.let { "folder:$it" } ?: state.selectedSeriesName?.let { "series:$it" }
+    val context = LocalContext.current
+    val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
+
+    // Dedicated keyed scroll state per folder/series so opening any folder ALWAYS starts at item 0 (top),
+    // while returning to Library root preserves the root Folders/Series scroll position.
+    val activeListState = if (subViewKey != null) {
+        key(subViewKey) { rememberLazyListState() }
+    } else {
+        listState
+    }
+    LaunchedEffect(subViewKey, activeListState) {
+        if (subViewKey != null) activeListState.scrollToItem(0)
+    }
+    LaunchedEffect(activeListState, thumbRepo) {
+        snapshotFlow { activeListState.isScrollInProgress }
+            .collect { scrolling -> thumbRepo.setFlingPaused(scrolling) }
+    }
+    DisposableEffect(thumbRepo) {
+        onDispose { thumbRepo.setFlingPaused(false) }
+    }
+
+    val showFolders = subViewTitle == null && state.activeTab == LibraryTab.FOLDERS && state.searchQuery.isBlank()
+    val showSeries = subViewTitle == null && state.activeTab == LibraryTab.SERIES && state.searchQuery.isBlank()
+    val showFabOverVideoList = subViewTitle == null && !showFolders && !showSeries && state.videos.isNotEmpty()
+    val gridRows = remember(state.videos, state.viewMode) {
+        if (state.viewMode == LibraryViewMode.POSTER_GRID) state.videos.chunked(2) else emptyList()
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopMediaBar(
             useWordmark = subViewTitle == null, titleText = subViewTitle.orEmpty(), showBack = subViewTitle != null, showHome = subViewTitle != null,
-            viewMode = state.viewMode, showViewToggle = true, sortConfig = state.globalSort, isRefreshing = state.isRefreshing,
+            viewMode = state.viewMode, showViewToggle = true,
+            sortConfig = if (subViewTitle != null) state.activeSort else state.globalSort,
+            hasLocalSortOverride = subViewTitle != null && state.hasLocalSortOverride,
+            isRefreshing = state.isRefreshing,
             searchExpanded = searchExpanded, hasUpdateBadge = hasUpdateBadge, onBack = onCloseSubView, onGoHome = onGoHome,
             onToggleViewMode = onToggleViewMode, onOpenGlobalSort = onOpenGlobalSort, onRefresh = onRefresh,
             onToggleSearch = onToggleSearch, onOpenSettings = onOpenSettings,
@@ -487,20 +574,34 @@ private fun LibraryContentPane(
         }
 
         LazyColumn(
-            state = listState,
+            state = activeListState,
+            reverseLayout = false,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 96.dp),
+            contentPadding = PaddingValues(bottom = if (showFabOverVideoList) 72.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (subViewTitle == null && state.searchQuery.isBlank() && state.continueWatching.isNotEmpty()) {
                 item(key = "continue_header", contentType = "header") {
-                    Text("Continue Watching", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Continue Watching", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        TextButton(onClick = onClearHistory, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
+                            Text("Clear", style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary))
+                        }
+                    }
                 }
                 item(key = "continue_carousel", contentType = "carousel") {
-                    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LazyRow(reverseLayout = false, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(state.continueWatching, key = { "cw_${it.mediaKey}" }, contentType = { "cw_card" }) { video ->
-                            val click = remember(video.mediaKey) { { onPlayVideo(video) } }
-                            ContinueWatchingCard(video = video, onClick = click)
+                            val click = remember(video) { { onPlayVideo(video) } }
+                            val remove = remember(video) { { onRemoveFromHistory(video) } }
+                            ContinueWatchingCard(
+                                video = video,
+                                onClick = click,
+                                onRemoveFromHistory = remove,
+                            )
                         }
                     }
                     Spacer(Modifier.height(4.dp))
@@ -509,7 +610,7 @@ private fun LibraryContentPane(
 
             if (subViewTitle == null) {
                 item(key = "tab_chips", contentType = "chips") {
-                    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyRow(reverseLayout = false, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(LibraryTab.entries, key = { it.name }, contentType = { "chip" }) { tab ->
                             val selected = state.activeTab == tab && state.searchQuery.isBlank()
                             FilterChip(
@@ -519,30 +620,27 @@ private fun LibraryContentPane(
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                                     selectedLabelColor = MaterialTheme.colorScheme.primary,
-                                    containerColor = OledSurfaceContainer,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
                                 ),
-                                border = FilterChipDefaults.filterChipBorder(true, selected, OledBorder, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                                border = FilterChipDefaults.filterChipBorder(true, selected, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
                             )
                         }
                     }
                 }
             }
 
-            val showFolders = subViewTitle == null && state.activeTab == LibraryTab.FOLDERS && state.searchQuery.isBlank()
-            val showSeries = subViewTitle == null && state.activeTab == LibraryTab.SERIES && state.searchQuery.isBlank()
-
             when {
                 showFolders -> {
                     if (state.folders.isEmpty()) item(key = "empty_folders") { EmptyLibraryMessage(if (state.isRefreshing) "Scanning local media…" else "No local videos found.") }
                     else items(state.folders, key = { "folder_${it.folderPath}" }, contentType = { "folder" }) { folder ->
-                        val click = remember(folder.folderPath) { { onOpenFolder(folder) } }
+                        val click = remember(folder) { { onOpenFolder(folder) } }
                         FolderListItem(folder = folder, onClick = click, modifier = Modifier.padding(horizontal = 16.dp))
                     }
                 }
                 showSeries -> {
                     if (state.series.isEmpty()) item(key = "empty_series") { EmptyLibraryMessage("No TV series detected yet. Files matching S01E02, 1x02, or Episode 04 auto-group here.") }
                     else items(state.series, key = { "series_${it.seriesName}" }, contentType = { "series" }) { series ->
-                        val click = remember(series.seriesName) { { onOpenSeries(series) } }
+                        val click = remember(series) { { onOpenSeries(series) } }
                         SeriesListItem(series = series, onClick = click, modifier = Modifier.padding(horizontal = 16.dp))
                     }
                 }
@@ -552,8 +650,7 @@ private fun LibraryContentPane(
                             EmptyLibraryMessage(if (state.searchQuery.isNotBlank()) "No videos match \"${state.searchQuery}\"" else if (state.isRefreshing) "Scanning local videos…" else "No local videos found.")
                         }
                     } else if (state.viewMode == LibraryViewMode.POSTER_GRID) {
-                        val rows = state.videos.chunked(2)
-                        itemsIndexed(rows, key = { idx, pair -> "grid_${idx}_${pair.first().mediaKey}" }) { _, pair ->
+                        itemsIndexed(gridRows, key = { idx, pair -> "grid_${idx}_${pair.first().mediaKey}" }, contentType = { _, _ -> "video_grid_row" }) { _, pair ->
                             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 pair.forEach { video ->
                                     VideoPosterGridCard(
@@ -571,7 +668,7 @@ private fun LibraryContentPane(
                         }
                     } else {
                         items(state.videos, key = { "vid_${it.mediaKey}" }, contentType = { "video" }) { video ->
-                            val click = remember(video.mediaKey) { { onPlayVideo(video) } }
+                            val click = remember(video) { { onPlayVideo(video) } }
                             VideoListItem(
                                 video = video,
                                 onClick = click,
@@ -607,6 +704,26 @@ private fun MusicContentPane(
     onPlayTrackAt: (Int) -> Unit,
 ) {
     val groupTitle = state.selectedMusicGroupTitle
+    val musicSubKey = state.selectedMusicGroupKey
+    val context = LocalContext.current
+    val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
+
+    val activeMusicListState = if (musicSubKey != null) {
+        key(musicSubKey) { rememberLazyListState() }
+    } else {
+        listState
+    }
+    LaunchedEffect(musicSubKey, activeMusicListState) {
+        if (musicSubKey != null) activeMusicListState.scrollToItem(0)
+    }
+    LaunchedEffect(activeMusicListState, thumbRepo) {
+        snapshotFlow { activeMusicListState.isScrollInProgress }
+            .collect { scrolling -> thumbRepo.setFlingPaused(scrolling) }
+    }
+    DisposableEffect(thumbRepo) {
+        onDispose { thumbRepo.setFlingPaused(false) }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         TopMediaBar(
             useWordmark = false,
@@ -643,9 +760,9 @@ private fun MusicContentPane(
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                             selectedLabelColor = MaterialTheme.colorScheme.primary,
-                            containerColor = OledSurfaceContainer,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
                         ),
-                        border = FilterChipDefaults.filterChipBorder(true, selected, OledBorder, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                        border = FilterChipDefaults.filterChipBorder(true, selected, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
                     )
                 }
             }
@@ -653,16 +770,17 @@ private fun MusicContentPane(
 
         val showSongs = groupTitle != null || state.searchQuery.isNotBlank() || state.activeMusicTab == MusicTab.SONGS
         LazyColumn(
-            state = listState,
+            state = activeMusicListState,
+            reverseLayout = false,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             when {
                 showSongs -> {
                     if (state.musicTracks.isEmpty()) item(key = "empty_music") { EmptyLibraryMessage(if (state.searchQuery.isNotBlank()) "No music matches \"${state.searchQuery}\"" else "No music files found.") }
                     else itemsIndexed(state.musicTracks, key = { _, track -> "mus_${track.mediaKey}" }, contentType = { _, _ -> "music" }) { index, track ->
-                        val click = remember(track.mediaKey, index) { { onPlayTrackAt(index) } }
+                        val click = remember(track, index) { { onPlayTrackAt(index) } }
                         MusicListItem(track = track, onClick = click)
                     }
                 }
@@ -715,6 +833,7 @@ private fun TopMediaBar(
     viewMode: LibraryViewMode,
     showViewToggle: Boolean,
     sortConfig: GlobalSortConfig,
+    hasLocalSortOverride: Boolean = false,
     isRefreshing: Boolean,
     searchExpanded: Boolean,
     hasUpdateBadge: Boolean,
@@ -784,16 +903,16 @@ private fun TopMediaBar(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(OledSurfaceContainer)
-                    .border(0.5.dp, OledBorder, RoundedCornerShape(50))
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(50))
                     .clickable(onClick = onOpenGlobalSort)
                     .padding(horizontal = 11.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Icon(Icons.AutoMirrored.Rounded.Sort, "Global Sort", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                Icon(Icons.AutoMirrored.Rounded.Sort, "Sort", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
                 Text(
-                    sortConfig.chipLabel,
+                    if (hasLocalSortOverride) "${sortConfig.chipLabel} • Local" else sortConfig.chipLabel,
                     style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                     maxLines = 1,
                     softWrap = false,
@@ -805,7 +924,7 @@ private fun TopMediaBar(
                     Icon(
                         if (viewMode == LibraryViewMode.LIST) Icons.Rounded.GridView else Icons.AutoMirrored.Rounded.ViewList,
                         "Switch view",
-                        tint = Color.White,
+                        tint = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.size(19.dp),
                     )
                 }
@@ -828,26 +947,58 @@ private fun SearchFieldBar(query: String, placeholder: String, onSearchChange: (
         leadingIcon = { Icon(Icons.Rounded.Search, null) },
         trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { onSearchChange("") }) { Icon(Icons.Rounded.Close, "Clear") } },
         shape = RoundedCornerShape(14.dp),
-        colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = OledSurfaceContainer, unfocusedContainerColor = OledSurfaceContainer, focusedBorderColor = MaterialTheme.colorScheme.primary, unfocusedBorderColor = OledBorder),
+        colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer, focusedBorderColor = MaterialTheme.colorScheme.primary, unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 10.dp),
     )
 }
 
 @Composable
-private fun GlobalSortSheet(config: GlobalSortConfig, onSelectField: (GlobalSortField) -> Unit, onSelectDirection: (SortDirection) -> Unit, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = OledSurfaceContainer) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Global Sort Order", style = MaterialTheme.typography.titleLarge)
-            Text("Applies instantly to Folders, All Videos, Music, and Search.", style = MaterialTheme.typography.bodyMedium)
+private fun GlobalSortSheet(
+    config: GlobalSortConfig,
+    isLocalScope: Boolean,
+    hasLocalOverride: Boolean,
+    scopeName: String?,
+    onSelectField: (GlobalSortField) -> Unit,
+    onSelectDirection: (SortDirection) -> Unit,
+    onUseGlobalDefault: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (isLocalScope) "Folder Sort" else "Global Sort Order",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    Text(
+                        when {
+                            isLocalScope && hasLocalOverride -> "Custom sort saved only for ${scopeName ?: "this folder"}. Global sort is unchanged."
+                            isLocalScope -> "Currently following Global Sort. Choosing a sort here saves only for this folder."
+                            else -> "Updates Library & all folders without a custom local sort."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            if (isLocalScope && hasLocalOverride) {
+                TextButton(
+                    onClick = { onUseGlobalDefault(); onDismiss() },
+                    modifier = Modifier.align(Alignment.Start),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text("Use Global Default", style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold))
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 FilterChip(selected = config.direction == SortDirection.ASC, onClick = { onSelectDirection(SortDirection.ASC) }, leadingIcon = { Icon(Icons.Rounded.ArrowUpward, null, modifier = Modifier.size(16.dp)) }, label = { Text("Ascending") }, modifier = Modifier.weight(1f))
                 FilterChip(selected = config.direction == SortDirection.DESC, onClick = { onSelectDirection(SortDirection.DESC) }, leadingIcon = { Icon(Icons.Rounded.ArrowDownward, null, modifier = Modifier.size(16.dp)) }, label = { Text("Descending") }, modifier = Modifier.weight(1f))
             }
-            HorizontalDivider(color = OledBorder)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             GlobalSortField.entries.forEach { field ->
                 val selected = config.field == field
                 Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onSelectField(field); onDismiss() }.padding(horizontal = 10.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(field.label, style = MaterialTheme.typography.titleMedium.copy(color = if (selected) MaterialTheme.colorScheme.primary else Color.White, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium), modifier = Modifier.weight(1f))
+                    Text(field.label, style = MaterialTheme.typography.titleMedium.copy(color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium), modifier = Modifier.weight(1f))
                     if (selected) Icon(Icons.Rounded.Check, "Selected", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                 }
             }
@@ -859,17 +1010,26 @@ private fun GlobalSortSheet(config: GlobalSortConfig, onSelectField: (GlobalSort
 private fun SeriesListItem(series: SeriesGroup, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
-    val readyPaths by thumbRepo.readyPaths.collectAsStateWithLifecycle()
-    val thumbFile = remember(series.previewUri, series.previewDateModifiedSec, series.previewUri?.let { readyPaths[it] }) {
-        val uri = series.previewUri ?: return@remember null
-        thumbRepo.getCachedVideoThumbnail(uri, series.previewDateModifiedSec, series.previewDurationMs, 0L)
-            ?: thumbRepo.peekVideoThumbnail(uri, series.previewDateModifiedSec)
+    val thumbFile = rememberVideoThumbFile(
+        thumbRepo = thumbRepo,
+        contentUri = series.previewUri,
+        dateModifiedSec = series.previewDateModifiedSec,
+        durationMs = series.previewDurationMs,
+        positionMs = 0L,
+        priority = true,
+    )
+    val request = remember(thumbFile?.path) {
+        thumbFile?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(168, 168)
+                .diskCachePolicy(CachePolicy.DISABLED)
+                .crossfade(false)
+                .build()
+        }
     }
-    val request = remember(thumbFile?.absolutePath) {
-        thumbFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
-    }
-    Row(modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(OledSurfaceContainer).border(0.5.dp, OledBorder, RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(OledSurfaceHigh), contentAlignment = Alignment.Center) {
+    Row(modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer).border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
             if (request != null) {
                 AsyncImage(model = request, contentDescription = series.seriesName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 Box(

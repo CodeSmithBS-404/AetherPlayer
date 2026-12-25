@@ -52,8 +52,8 @@ enum class SortDirection(val label: String, val arrow: String) {
 
 @Immutable
 data class GlobalSortConfig(
-    val field: GlobalSortField = GlobalSortField.DATE_MODIFIED,
-    val direction: SortDirection = SortDirection.DESC,
+    val field: GlobalSortField = GlobalSortField.NAME,
+    val direction: SortDirection = SortDirection.ASC,
 ) {
     val chipLabel: String get() = "${this.field.shortLabel} ${direction.arrow}"
 }
@@ -120,10 +120,25 @@ enum class OledAccent(val label: String, val hex: Long) {
     DYNAMIC("Material You", 0xFF22D3EE),
 }
 
+enum class AppThemeMode(val label: String) {
+    OLED_BLACK("True OLED Black"),
+    OBSIDIAN_DARK("Obsidian Dark"),
+    GRAPHITE_DARK("Graphite Dark"),
+    CLEAN_LIGHT("Clean Light"),
+    FOLLOW_SYSTEM("Follow System"),
+}
+
 enum class ScreenLockMode {
     NONE,
     STANDARD,
     KIDS,
+}
+
+enum class SubtitleFont(val label: String, val mpvFontName: String, val fileName: String) {
+    JETBRAINS_MONO_SEMIBOLD("JetBrains Mono", "JetBrains Mono SemiBold", "jetbrains_mono_semibold.ttf"),
+    JETBRAINS_MONO_BOLD("JetBrains Bold", "JetBrains Mono Bold", "jetbrains_mono_bold.ttf"),
+    GOOGLE_SANS_CODE("Google Sans Code", "Google Sans Code SemiBold", "google_sans_code_semibold.ttf"),
+    DROID_SANS_BOLD("Droid Sans Bold", "Droid Sans Bold", "droid_sans_bold.ttf"),
 }
 
 enum class NetworkProtocol(val label: String, val defaultPort: Int, val scheme: String) {
@@ -233,6 +248,7 @@ data class FolderGroup(
     val previewDateModifiedSec: Long = 0L,
     val previewDurationMs: Long = 0L,
     val subtitleLabel: String = "",
+    val candidateUris: List<String> = emptyList(),
 )
 
 @Immutable
@@ -403,11 +419,13 @@ data class AppSettings(
     val upscalePreset: UpscalePreset = UpscalePreset.OFF,
     val ambientModeEnabled: Boolean = false,
     val renderProfile: String = "auto",
-    val debandEnabled: Boolean = false,
+    val debandEnabled: Boolean = true,
     val hwdecMode: HwDecMode = HwDecMode.HW_PLUS,
     val audioOutputMode: AudioOutputMode = AudioOutputMode.AUDIOTRACK,
     val audioDspPreset: AudioDspPreset = AudioDspPreset.STUDIO_PURE,
     val oledAccent: OledAccent = OledAccent.CYAN,
+    val themeMode: AppThemeMode = AppThemeMode.OLED_BLACK,
+    val autoAiUpscale: Boolean = true,
     val autoSkipIntroHint: Boolean = true,
     val autoPlayNext: Boolean = true,
     val autoResumeAfterUnlock: Boolean = true,
@@ -421,6 +439,8 @@ data class AppSettings(
     val subCharset: String = "auto",
     val subFontColorHex: String = "#FFFFFFFF",
     val subBackgroundEnabled: Boolean = false,
+    val subFontName: String = SubtitleFont.JETBRAINS_MONO_SEMIBOLD.mpvFontName,
+    val subAssOverride: Boolean = true,
     val preferredSubLanguage: String = "en",
     val openSubtitlesApiKey: String = "",
     val subDlApiKey: String = "",

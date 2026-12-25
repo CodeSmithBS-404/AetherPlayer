@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -36,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,19 +55,127 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.aether.player.AetherApplication
 import com.aether.player.core.model.FolderGroup
 import com.aether.player.core.model.VideoItem
-import com.aether.player.ui.theme.OledBorder
-import com.aether.player.ui.theme.OledSurfaceContainer
-import com.aether.player.ui.theme.OledSurfaceHigh
+import com.aether.player.data.media.PersistentThumbnailRepository
+import kotlinx.coroutines.flow.merge
+import java.io.File
 
 private val CardShape = RoundedCornerShape(16.dp)
 private val ThumbShape = RoundedCornerShape(14.dp)
 private val FolderThumbShape = RoundedCornerShape(12.dp)
 private val BadgeShape = RoundedCornerShape(6.dp)
+
+@Composable
+internal fun rememberVideoThumbFile(
+    thumbRepo: PersistentThumbnailRepository,
+    contentUri: String?,
+    dateModifiedSec: Long,
+    durationMs: Long,
+    positionMs: Long = 0L,
+    priority: Boolean = false,
+): File? {
+    val file by produceState(
+        initialValue = if (contentUri.isNullOrBlank()) null else thumbRepo.getCachedVideoThumbnail(
+            contentUri = contentUri,
+            dateModifiedSec = dateModifiedSec,
+            durationMs = durationMs,
+            positionMs = positionMs,
+            priority = priority,
+        ),
+        key1 = thumbRepo,
+        key2 = contentUri,
+        key3 = dateModifiedSec,
+    ) {
+        if (value != null || contentUri.isNullOrBlank()) return@produceState
+        val targetId = thumbRepo.mediaIdFor(contentUri)
+        merge(thumbRepo.readyIds, thumbRepo.scrollIdleVersion).collect { signal ->
+            if (signal is Long || signal == targetId) {
+                val found = thumbRepo.getCachedVideoThumbnail(
+                    contentUri = contentUri,
+                    dateModifiedSec = dateModifiedSec,
+                    durationMs = durationMs,
+                    positionMs = positionMs,
+                    priority = priority,
+                )
+                if (found != null) {
+                    value = found
+                    return@collect
+                }
+            }
+        }
+    }
+    return file
+}
+
+@Composable
+internal fun rememberFolderThumbFile(
+    thumbRepo: PersistentThumbnailRepository,
+    folder: FolderGroup,
+): File? {
+    val file by produceState(
+        initialValue = thumbRepo.getCachedFolderThumbnail(
+            candidateUris = folder.candidateUris,
+            previewUri = folder.previewUri,
+            previewDateModifiedSec = folder.previewDateModifiedSec,
+            previewDurationMs = folder.previewDurationMs,
+        ),
+        key1 = thumbRepo,
+        key2 = folder.folderPath,
+        key3 = folder.previewUri,
+    ) {
+        if (value != null) return@produceState
+        val targetIds = buildSet {
+            folder.previewUri?.let { add(thumbRepo.mediaIdFor(it)) }
+            folder.candidateUris.forEach { add(thumbRepo.mediaIdFor(it)) }
+        }
+        if (targetIds.isEmpty()) return@produceState
+        merge(thumbRepo.readyIds, thumbRepo.scrollIdleVersion).collect { signal ->
+            if (signal is Long || (signal is String && signal in targetIds)) {
+                val found = thumbRepo.getCachedFolderThumbnail(
+                    candidateUris = folder.candidateUris,
+                    previewUri = folder.previewUri,
+                    previewDateModifiedSec = folder.previewDateModifiedSec,
+                    previewDurationMs = folder.previewDurationMs,
+                )
+                if (found != null) {
+                    value = found
+                    return@collect
+                }
+            }
+        }
+    }
+    return file
+}
+
+@Composable
+internal fun rememberAlbumArtFile(
+    thumbRepo: PersistentThumbnailRepository,
+    albumId: Long,
+): File? {
+    val file by produceState(
+        initialValue = if (albumId > 0L) thumbRepo.getCachedAlbumArt(albumId) else null,
+        key1 = thumbRepo,
+        key2 = albumId,
+    ) {
+        if (value != null || albumId <= 0L) return@produceState
+        val targetId = "album_$albumId"
+        merge(thumbRepo.readyIds, thumbRepo.scrollIdleVersion).collect { signal ->
+            if (signal is Long || signal == targetId) {
+                val found = thumbRepo.getCachedAlbumArt(albumId)
+                if (found != null) {
+                    value = found
+                    return@collect
+                }
+            }
+        }
+    }
+    return file
+}
 
 @Composable
 fun MetadataBadge(
@@ -78,12 +189,13 @@ fun MetadataBadge(
         modifier = modifier
             .clip(BadgeShape)
             .background(bg)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .padding(horizontal = 5.dp, vertical = 2.dp),
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall.copy(color = fg, fontSize = 9.5.sp),
             maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -92,37 +204,44 @@ fun MetadataBadge(
 fun ContinueWatchingCard(
     video: VideoItem,
     onClick: () -> Unit,
+    onRemoveFromHistory: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
-    val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
+    var menuExpanded by remember { mutableStateOf(false) }
 
-    val thumbFile = remember(video.contentUri, video.dateModifiedSec, video.albumId, video.isAudioOnly, thumbVersion) {
-        if (video.isAudioOnly) {
-            thumbRepo.getCachedAlbumArt(video.albumId)
-        } else {
-            thumbRepo.getCachedVideoThumbnail(
-                contentUri = video.contentUri,
-                dateModifiedSec = video.dateModifiedSec,
-                durationMs = video.durationMs,
-                positionMs = video.positionMs,
-            )
-        }
+    val thumbFile = if (video.isAudioOnly) {
+        rememberAlbumArtFile(thumbRepo, video.albumId)
+    } else {
+        rememberVideoThumbFile(
+            thumbRepo = thumbRepo,
+            contentUri = video.contentUri,
+            dateModifiedSec = video.dateModifiedSec,
+            durationMs = video.durationMs,
+            positionMs = video.positionMs,
+        )
     }
-    val request = remember(thumbFile?.absolutePath) {
-        thumbFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
+    val request = remember(thumbFile?.path) {
+        thumbFile?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(360, 202)
+                .diskCachePolicy(CachePolicy.DISABLED)
+                .crossfade(false)
+                .build()
+        }
     }
 
     Column(
         modifier = modifier
             .width(236.dp)
             .clip(CardShape)
-            .background(OledSurfaceContainer)
-            .border(0.5.dp, OledBorder, CardShape)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CardShape)
             .clickable(onClick = onClick),
     ) {
-        Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(OledSurfaceHigh)) {
+        Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             if (request != null) {
                 AsyncImage(model = request, contentDescription = video.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             } else if (video.isAudioOnly) {
@@ -144,10 +263,28 @@ fun ContinueWatchingCard(
                 Box(modifier = Modifier.fillMaxWidth(video.progressFraction).height(3.dp).background(MaterialTheme.colorScheme.primary))
             }
         }
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-            Text(video.cleanTitle.ifBlank { video.title }, style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(2.dp))
-            Text(video.folderName, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(video.cleanTitle.ifBlank { video.title }, style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(2.dp))
+                Text(video.folderName, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (onRemoveFromHistory != null) {
+                Box {
+                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.MoreVert, "History options", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    }
+                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Remove from History") },
+                            onClick = { menuExpanded = false; onRemoveFromHistory() },
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -164,32 +301,37 @@ fun VideoListItem(
 ) {
     val context = LocalContext.current
     val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
-    val readyPaths by thumbRepo.readyPaths.collectAsStateWithLifecycle()
     var menuExpanded by remember { mutableStateOf(false) }
 
-    val thumbFile = remember(video.contentUri, video.dateModifiedSec, readyPaths[video.contentUri]) {
-        thumbRepo.getCachedVideoThumbnail(
-            contentUri = video.contentUri,
-            dateModifiedSec = video.dateModifiedSec,
-            durationMs = video.durationMs,
-            positionMs = video.positionMs,
-        )
-    }
-    val request = remember(thumbFile?.absolutePath) {
-        thumbFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
+    val thumbFile = rememberVideoThumbFile(
+        thumbRepo = thumbRepo,
+        contentUri = video.contentUri,
+        dateModifiedSec = video.dateModifiedSec,
+        durationMs = video.durationMs,
+        positionMs = video.positionMs,
+    )
+    val request = remember(thumbFile?.path) {
+        thumbFile?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(360, 202)
+                .diskCachePolicy(CachePolicy.DISABLED)
+                .crossfade(false)
+                .build()
+        }
     }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(CardShape)
-            .background(OledSurfaceContainer)
-            .border(0.5.dp, OledBorder, CardShape)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CardShape)
             .clickable(onClick = onClick)
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(modifier = Modifier.width(128.dp).aspectRatio(16f / 9f).clip(ThumbShape).background(OledSurfaceHigh)) {
+        Box(modifier = Modifier.width(128.dp).aspectRatio(16f / 9f).clip(ThumbShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             if (request != null) {
                 AsyncImage(model = request, contentDescription = video.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
@@ -213,13 +355,19 @@ fun VideoListItem(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
                 if (video.resolutionBadge.isNotEmpty()) MetadataBadge(video.resolutionBadge, accent = video.is4K)
                 if (video.extension.isNotEmpty()) MetadataBadge(video.extension)
                 Text(
                     video.formattedSize,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
                     maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.align(Alignment.CenterVertically),
                 )
             }
         }
@@ -227,7 +375,7 @@ fun VideoListItem(
             IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Rounded.MoreVert, "More actions", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
             }
-            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }, containerColor = OledSurfaceHigh) {
+            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                 DropdownMenuItem(text = { Text("Play") }, onClick = { menuExpanded = false; onClick() })
                 onPlayAsAudio?.let { cb -> DropdownMenuItem(text = { Text("Play as Audio") }, onClick = { menuExpanded = false; cb() }) }
                 onAddToQueue?.let { cb -> DropdownMenuItem(text = { Text("Add to Queue") }, onClick = { menuExpanded = false; cb() }) }
@@ -250,30 +398,35 @@ fun VideoPosterGridCard(
 ) {
     val context = LocalContext.current
     val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
-    val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
     var menuExpanded by remember { mutableStateOf(false) }
 
-    val thumbFile = remember(video.contentUri, video.dateModifiedSec, thumbVersion) {
-        thumbRepo.getCachedVideoThumbnail(
-            contentUri = video.contentUri,
-            dateModifiedSec = video.dateModifiedSec,
-            durationMs = video.durationMs,
-            positionMs = video.positionMs,
-        )
-    }
-    val request = remember(thumbFile?.absolutePath) {
-        thumbFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
+    val thumbFile = rememberVideoThumbFile(
+        thumbRepo = thumbRepo,
+        contentUri = video.contentUri,
+        dateModifiedSec = video.dateModifiedSec,
+        durationMs = video.durationMs,
+        positionMs = video.positionMs,
+    )
+    val request = remember(thumbFile?.path) {
+        thumbFile?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(360, 202)
+                .diskCachePolicy(CachePolicy.DISABLED)
+                .crossfade(false)
+                .build()
+        }
     }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(CardShape)
-            .background(OledSurfaceContainer)
-            .border(0.5.dp, OledBorder, CardShape)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CardShape)
             .clickable(onClick = onClick),
     ) {
-        Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 10f).background(OledSurfaceHigh)) {
+        Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 10f).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             if (request != null) {
                 AsyncImage(model = request, contentDescription = video.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
@@ -294,13 +447,13 @@ fun VideoPosterGridCard(
         Row(modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, top = 7.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(video.cleanTitle.ifBlank { video.title }, style = MaterialTheme.typography.titleMedium.copy(fontSize = 12.5.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(video.formattedSize, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 10.5.sp), maxLines = 1)
+                Text(video.formattedSize, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp, fontFeatureSettings = "tnum"), maxLines = 1, softWrap = false)
             }
             Box {
                 IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(28.dp)) {
                     Icon(Icons.Rounded.MoreVert, "More", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 }
-                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }, containerColor = OledSurfaceHigh) {
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                     DropdownMenuItem(text = { Text("Play") }, onClick = { menuExpanded = false; onClick() })
                     onPlayAsAudio?.let { cb -> DropdownMenuItem(text = { Text("Play as Audio") }, onClick = { menuExpanded = false; cb() }) }
                     onAddToQueue?.let { cb -> DropdownMenuItem(text = { Text("Add to Queue") }, onClick = { menuExpanded = false; cb() }) }
@@ -316,20 +469,23 @@ fun VideoPosterGridCard(
 fun MusicListItem(track: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
-    val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
-
-    val artFile = remember(track.albumId, thumbVersion) {
-        thumbRepo.getCachedAlbumArt(track.albumId)
-    }
-    val request = remember(artFile?.absolutePath) {
-        artFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
+    val artFile = rememberAlbumArtFile(thumbRepo, track.albumId)
+    val request = remember(artFile?.path) {
+        artFile?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(160, 160)
+                .diskCachePolicy(CachePolicy.DISABLED)
+                .crossfade(false)
+                .build()
+        }
     }
 
     Row(
-        modifier = modifier.fillMaxWidth().clip(CardShape).background(OledSurfaceContainer).border(0.5.dp, OledBorder, CardShape).clickable(onClick = onClick).padding(10.dp),
+        modifier = modifier.fillMaxWidth().clip(CardShape).background(MaterialTheme.colorScheme.surfaceContainer).border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CardShape).clickable(onClick = onClick).padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(modifier = Modifier.size(48.dp).clip(FolderThumbShape).background(OledSurfaceHigh), contentAlignment = Alignment.Center) {
+        Box(modifier = Modifier.size(48.dp).clip(FolderThumbShape).background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
             if (request != null) {
                 AsyncImage(model = request, contentDescription = track.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             } else {
@@ -345,7 +501,7 @@ fun MusicListItem(track: VideoItem, onClick: () -> Unit, modifier: Modifier = Mo
                 Text(if (track.artist.isNotEmpty()) track.artist else track.folderName, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Text(track.formattedDuration, style = MaterialTheme.typography.labelMedium.copy(color = Color(0xFFB4BFCF), fontFeatureSettings = "tnum"))
+        Text(track.formattedDuration, style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.onSurfaceVariant, fontFeatureSettings = "tnum"))
     }
 }
 
@@ -361,25 +517,29 @@ fun MusicGroupListItem(
 ) {
     val context = LocalContext.current
     val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
-    val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
-    val artFile = remember(albumId, thumbVersion) {
-        if (albumId > 0L) thumbRepo.getCachedAlbumArt(albumId) else null
-    }
-    val request = remember(artFile?.absolutePath) {
-        artFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
+    val artFile = rememberAlbumArtFile(thumbRepo, albumId)
+    val request = remember(artFile?.path) {
+        artFile?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(160, 160)
+                .diskCachePolicy(CachePolicy.DISABLED)
+                .crossfade(false)
+                .build()
+        }
     }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(CardShape)
-            .background(OledSurfaceContainer)
-            .border(0.5.dp, OledBorder, CardShape)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CardShape)
             .clickable(onClick = onClick)
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier.size(50.dp).clip(if (isArtist) CircleShape else FolderThumbShape).background(OledSurfaceHigh),
+            modifier = Modifier.size(50.dp).clip(if (isArtist) CircleShape else FolderThumbShape).background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center,
         ) {
             if (request != null) {
@@ -410,27 +570,24 @@ fun MusicGroupListItem(
 fun FolderListItem(folder: FolderGroup, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
-    val readyPaths by thumbRepo.readyPaths.collectAsStateWithLifecycle()
-
-    val thumbFile = remember(folder.previewUri, folder.previewDateModifiedSec, folder.previewUri?.let { readyPaths[it] }) {
-        val uri = folder.previewUri ?: return@remember null
-        thumbRepo.getCachedVideoThumbnail(
-            contentUri = uri,
-            dateModifiedSec = folder.previewDateModifiedSec,
-            durationMs = folder.previewDurationMs,
-            positionMs = 0L,
-        ) ?: thumbRepo.peekVideoThumbnail(uri, folder.previewDateModifiedSec)
-    }
-    val request = remember(thumbFile?.absolutePath) {
-        thumbFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
+    val thumbFile = rememberFolderThumbFile(thumbRepo, folder)
+    val request = remember(thumbFile?.path) {
+        thumbFile?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(280, 175)
+                .diskCachePolicy(CachePolicy.DISABLED)
+                .crossfade(false)
+                .build()
+        }
     }
 
     Row(
-        modifier = modifier.fillMaxWidth().clip(CardShape).background(OledSurfaceContainer).border(0.5.dp, OledBorder, CardShape).clickable(onClick = onClick).padding(10.dp),
+        modifier = modifier.fillMaxWidth().clip(CardShape).background(MaterialTheme.colorScheme.surfaceContainer).border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CardShape).clickable(onClick = onClick).padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Clean cached preview thumbnail + subtle corner count pill (NO giant center folder icon)
-        Box(modifier = Modifier.width(88.dp).aspectRatio(16f / 10f).clip(FolderThumbShape).background(OledSurfaceHigh)) {
+        Box(modifier = Modifier.width(88.dp).aspectRatio(16f / 10f).clip(FolderThumbShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             if (request != null) {
                 AsyncImage(model = request, contentDescription = folder.folderName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 Box(

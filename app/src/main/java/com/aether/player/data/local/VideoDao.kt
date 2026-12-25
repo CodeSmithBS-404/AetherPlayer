@@ -110,6 +110,12 @@ interface VideoDao {
     @Query("DELETE FROM videos")
     suspend fun deleteAllVideos()
 
+    @Query("DELETE FROM video_playback_state")
+    suspend fun clearAllWatchHistory()
+
+    @Query("UPDATE video_playback_state SET position_ms = 0, last_played_ms = 0 WHERE media_key = :mediaKey")
+    suspend fun removeFromWatchHistory(mediaKey: String)
+
     @Transaction
     suspend fun replaceCatalog(videos: List<VideoEntity>) {
         if (videos.isEmpty()) {

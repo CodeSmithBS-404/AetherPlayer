@@ -18,6 +18,8 @@ import com.aether.player.core.model.LibraryViewMode
 import com.aether.player.core.model.SeriesGroup
 import com.aether.player.core.model.SortDirection
 import com.aether.player.core.model.VideoItem
+import com.aether.player.core.util.NaturalSortComparator
+import com.aether.player.data.local.FolderSortOverrideEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -59,6 +61,7 @@ data class MusicGroup(
     val trackCount: Int = 0,
 )
 
+@Immutable
 data class LibraryUiState(
     val videos: List<VideoItem> = emptyList(),
     val musicTracks: List<VideoItem> = emptyList(),
@@ -77,6 +80,8 @@ data class LibraryUiState(
     val selectedFolderName: String? = null,
     val selectedSeriesName: String? = null,
     val globalSort: GlobalSortConfig = GlobalSortConfig(),
+    val activeSort: GlobalSortConfig = GlobalSortConfig(),
+    val hasLocalSortOverride: Boolean = false,
     val viewMode: LibraryViewMode = LibraryViewMode.LIST,
     val isRefreshing: Boolean = false,
 )
@@ -87,6 +92,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val repo = app.videoRepository
     private val prefs = app.userPreferences
     private val thumbRepo = app.thumbnailRepository
+    private val folderSortDao = app.database.folderSortDao()
 
     private val searchQuery = MutableStateFlow("")
     private val activeTab = MutableStateFlow(LibraryTab.FOLDERS)
@@ -96,7 +102,6 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val selectedSeriesName = MutableStateFlow<String?>(null)
     private val isRefreshing = MutableStateFlow(false)
 
-    // Prebuilt Trie + Graph index updated strictly off main thread on Dispatchers.Default
     private data class IndexedCatalog(
         val allVideos: List<VideoItem>,
         val allMusic: List<VideoItem>,
@@ -117,11 +122,10 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 } else {
                     videos.add(item)
                 }
-                if (item.positionMs > 1500L && item.progressFraction < 0.96f) {
+                if (!item.isAudioOnly && item.positionMs > 1500L && item.progressFraction < 0.96f) {
                     resumable.add(item)
                 }
             }
-            // Top-K Min-Heap: O(N log K) Continue Watching without full sort
             val topContinue = TopKMediaHeap.selectTopK(resumable, k = 15) { it.lastPlayedMs }
             val videoTrie = MediaSearchTrie<VideoItem>(
                 idSelector = { it.mediaKey },
@@ -129,13 +133,25 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             ).build(videos)
             val musicTrie = MediaSearchTrie<VideoItem>(
                 idSelector = { it.mediaKey },
-                textSelector = { "${it.title} ${it.displayName} ${it.artist} ${it.album} ${it.folderName}" },
+                textSelector = { "${it.title} ${it.artist} ${it.album} ${it.displayName}" },
             ).build(music)
-            // Single-pass O(N) HashMap Folder & TV Series Index
             val graph = LibraryGraphIndex.build(videos)
             IndexedCatalog(videos, music, topContinue, videoTrie, musicTrie, graph)
         }
         .flowOn(Dispatchers.Default)
+
+    private val sortOverridesMapFlow = folderSortDao.observeAll()
+        .map { rows ->
+            rows.associate { row ->
+                val field = GlobalSortField.entries.firstOrNull { it.name == row.sortField } ?: GlobalSortField.NAME
+                val dir = if (row.ascending) SortDirection.ASC else SortDirection.DESC
+                row.folderKey to GlobalSortConfig(field, dir)
+            }
+        }
+        .flowOn(Dispatchers.Default)
+
+    private val globalSortFlow = prefs.settings.map { it.globalSort }
+    private val viewModeFlow = prefs.settings.map { it.libraryViewMode }
 
     val uiState: StateFlow<LibraryUiState> = combine(
         indexedCatalogFlow,
@@ -145,9 +161,10 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         selectedMusicGroupKey,
         selectedFolderPath,
         selectedSeriesName,
-        prefs.globalSort,
-        prefs.settings.map { it.libraryViewMode },
+        globalSortFlow,
+        viewModeFlow,
         isRefreshing,
+        sortOverridesMapFlow,
     ) { values ->
         val catalog = values[0] as IndexedCatalog
         val query = values[1] as String
@@ -156,17 +173,18 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         val musicGroupKey = values[4] as String?
         val folderPath = values[5] as String?
         val seriesName = values[6] as String?
-        val sortConfig = values[7] as GlobalSortConfig
+        val globalSort = values[7] as GlobalSortConfig
         val viewMode = values[8] as LibraryViewMode
         val refreshing = values[9] as Boolean
+        @Suppress("UNCHECKED_CAST")
+        val overrides = values[10] as Map<String, GlobalSortConfig>
 
-        // O(L) Trie lookup (zero lag while typing!)
+        // O(L) Trie lookup off main thread
         val matchedVideos = if (query.isBlank()) catalog.allVideos else catalog.videoTrie.search(query)
         val matchedMusic = if (query.isBlank()) catalog.allMusic else catalog.musicTrie.search(query)
 
-        // Apply Global Sort universally across Folders, Folder Contents, Series, All Videos, Music & Search
-        val sortedFolders = GlobalMediaSorter.sortFolders(catalog.graph.folders, sortConfig)
-        val sortedAllMusic = GlobalMediaSorter.sortMedia(matchedMusic, sortConfig)
+        val sortedFolders = GlobalMediaSorter.sortFolders(catalog.graph.folders, globalSort)
+        val sortedAllMusic = GlobalMediaSorter.sortMedia(matchedMusic, globalSort)
 
         val scopedMusic = when {
             query.isNotBlank() || musicGroupKey == null -> sortedAllMusic
@@ -186,8 +204,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 trackCount = tracks.size,
             )
         }.let { list ->
-            if (sortConfig.direction == SortDirection.ASC) list.sortedBy { it.title.lowercase() }
-            else list.sortedByDescending { it.title.lowercase() }
+            if (globalSort.direction == SortDirection.ASC) list.sortedWith { a, b -> NaturalSortComparator.compare(a.title, b.title) }
+            else list.sortedWith { a, b -> NaturalSortComparator.compare(b.title, a.title) }
         }
 
         val musicAlbums = sortedAllMusic.groupBy { it.album.ifBlank { "Unknown Album" } }.entries.map { (album, tracks) ->
@@ -200,8 +218,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 trackCount = tracks.size,
             )
         }.let { list ->
-            if (sortConfig.direction == SortDirection.ASC) list.sortedBy { it.title.lowercase() }
-            else list.sortedByDescending { it.title.lowercase() }
+            if (globalSort.direction == SortDirection.ASC) list.sortedWith { a, b -> NaturalSortComparator.compare(a.title, b.title) }
+            else list.sortedWith { a, b -> NaturalSortComparator.compare(b.title, a.title) }
         }
 
         val musicArtists = sortedAllMusic.groupBy { it.artist.ifBlank { "Unknown Artist" } }.entries.map { (artist, tracks) ->
@@ -214,8 +232,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 trackCount = tracks.size,
             )
         }.let { list ->
-            if (sortConfig.direction == SortDirection.ASC) list.sortedBy { it.title.lowercase() }
-            else list.sortedByDescending { it.title.lowercase() }
+            if (globalSort.direction == SortDirection.ASC) list.sortedWith { a, b -> NaturalSortComparator.compare(a.title, b.title) }
+            else list.sortedWith { a, b -> NaturalSortComparator.compare(b.title, a.title) }
         }
 
         val musicGroupTitle = when {
@@ -230,16 +248,20 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             seriesName != null -> catalog.graph.episodesBySeries[seriesName].orEmpty()
             else -> matchedVideos
         }
-        val effectiveSortConfig = if (seriesName != null && sortConfig.field == GlobalSortField.DATE_MODIFIED) {
-            GlobalSortConfig(GlobalSortField.NAME, SortDirection.ASC)
-        } else {
-            sortConfig
-        }
-        val sortedVideos = GlobalMediaSorter.sortMedia(scopedVideos, effectiveSortConfig)
 
         val folderName = folderPath?.let { path ->
             sortedFolders.firstOrNull { it.folderPath == path }?.folderName ?: path.substringAfterLast('/')
         }
+
+        // Independent persistent local folder/series sort override — inherits Global Sort (Name ↑ natural) by default!
+        val activeOverrideKey = when {
+            folderPath != null -> "folder:$folderPath"
+            seriesName != null -> "series:$seriesName"
+            else -> null
+        }
+        val localOverride = activeOverrideKey?.let { overrides[it] }
+        val activeSort = localOverride ?: globalSort
+        val sortedVideos = GlobalMediaSorter.sortMedia(scopedVideos, activeSort)
 
         LibraryUiState(
             videos = sortedVideos,
@@ -258,7 +280,9 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             selectedFolderPath = folderPath,
             selectedFolderName = folderName,
             selectedSeriesName = seriesName,
-            globalSort = sortConfig,
+            globalSort = globalSort,
+            activeSort = activeSort,
+            hasLocalSortOverride = localOverride != null,
             viewMode = viewMode,
             isRefreshing = refreshing,
         )
@@ -270,16 +294,12 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             initialValue = LibraryUiState(),
         )
 
-    /**
-     * Checks `MediaStore.getVersion(context)` off the main thread so unchanged app restarts
-     * display cached Room DB items in <100 ms with ZERO unnecessary MediaStore rescans.
-     */
     fun refreshLibrary(force: Boolean = false) {
         if (isRefreshing.value) return
         viewModelScope.launch {
             isRefreshing.value = true
             try {
-                val shouldScan = withContext(Dispatchers.IO) {
+                withContext(Dispatchers.IO) {
                     val currentVersion = runCatching {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                             MediaStore.getVersion(app, MediaStore.VOLUME_EXTERNAL)
@@ -294,13 +314,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                         if (currentVersion.isNotBlank()) prefs.setLastMediaStoreVersion(currentVersion)
                         val activeUris = repo.observeVideosOnly().first().mapTo(HashSet()) { it.contentUri }
                         thumbRepo.pruneOrphans(activeUris)
-                        true
-                    } else {
-                        false
                     }
                 }
-                @Suppress("UNUSED_VARIABLE")
-                val ignored = shouldScan
             } finally {
                 isRefreshing.value = false
             }
@@ -320,13 +335,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         selectedMusicGroupKey.value = null
     }
 
-    fun openMusicGroup(key: String) {
-        selectedMusicGroupKey.value = key
-    }
-
-    fun closeMusicGroup() {
-        selectedMusicGroupKey.value = null
-    }
+    fun openMusicGroup(key: String) { selectedMusicGroupKey.value = key }
+    fun closeMusicGroup() { selectedMusicGroupKey.value = null }
 
     fun openFolder(folder: FolderGroup) {
         selectedSeriesName.value = null
@@ -343,13 +353,53 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         selectedSeriesName.value = null
     }
 
-    fun setGlobalSort(field: GlobalSortField, direction: SortDirection) {
-        viewModelScope.launch { prefs.setGlobalSort(GlobalSortConfig(field, direction)) }
+    private fun currentScopeOverrideKey(): String? = when {
+        selectedFolderPath.value != null -> "folder:${selectedFolderPath.value}"
+        selectedSeriesName.value != null -> "series:${selectedSeriesName.value}"
+        else -> null
     }
 
-    fun toggleGlobalSortDirection() {
-        val current = uiState.value.globalSort
-        viewModelScope.launch { prefs.setGlobalSort(current.copy(direction = current.direction.toggle())) }
+    /**
+     * Updates Global Sort when at Library root, OR saves an independent persistent local override
+     * in Room DB when inside a specific folder/series — NEVER mutating Global Sort!
+     */
+    fun applySortField(field: GlobalSortField) {
+        val overrideKey = currentScopeOverrideKey()
+        val dir = uiState.value.activeSort.direction
+        if (overrideKey != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                folderSortDao.upsert(FolderSortOverrideEntity(overrideKey, field.name, dir == SortDirection.ASC))
+            }
+        } else {
+            viewModelScope.launch { prefs.setGlobalSort(GlobalSortConfig(field, dir)) }
+        }
+    }
+
+    fun applySortDirection(direction: SortDirection) {
+        val overrideKey = currentScopeOverrideKey()
+        val field = uiState.value.activeSort.field
+        if (overrideKey != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                folderSortDao.upsert(FolderSortOverrideEntity(overrideKey, field.name, direction == SortDirection.ASC))
+            }
+        } else {
+            viewModelScope.launch { prefs.setGlobalSort(GlobalSortConfig(field, direction)) }
+        }
+    }
+
+    fun useGlobalDefaultSortForCurrentFolder() {
+        val overrideKey = currentScopeOverrideKey() ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            folderSortDao.delete(overrideKey)
+        }
+    }
+
+    fun clearAllWatchHistory() {
+        viewModelScope.launch { repo.clearAllWatchHistory() }
+    }
+
+    fun removeFromWatchHistory(mediaKey: String) {
+        viewModelScope.launch { repo.removeFromWatchHistory(mediaKey) }
     }
 
     fun toggleViewMode() {

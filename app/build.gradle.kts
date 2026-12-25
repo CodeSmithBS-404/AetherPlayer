@@ -25,6 +25,9 @@ android {
         targetSdk = 37
         versionCode = appVersionCode
         versionName = appVersionName
+        // ...
+        versionCode = 28        // Increment by 1 from your previous release
+        versionName = "2.8.0"   // Set your new release version
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

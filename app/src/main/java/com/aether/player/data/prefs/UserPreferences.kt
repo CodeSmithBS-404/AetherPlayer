@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.aether.player.core.model.AdaptiveOrientationWeights
 import com.aether.player.core.model.AppSettings
+import com.aether.player.core.model.AppThemeMode
 import com.aether.player.core.model.AudioDspPreset
 import com.aether.player.core.model.AudioOutputMode
 import com.aether.player.core.model.BackgroundPlayMode
@@ -24,6 +25,7 @@ import com.aether.player.core.model.NetworkProtocol
 import com.aether.player.core.model.NetworkServer
 import com.aether.player.core.model.OledAccent
 import com.aether.player.core.model.SortDirection
+import com.aether.player.core.model.SubtitleFont
 import com.aether.player.core.model.UpscalePreset
 import com.aether.player.core.model.VideoQualityMode
 import kotlinx.coroutines.flow.Flow
@@ -37,8 +39,8 @@ private val Context.aetherDataStore by preferencesDataStore(name = "aether_prefe
 class UserPreferences(private val context: Context) {
 
     val settings: Flow<AppSettings> = context.aetherDataStore.data.map { prefs ->
-        val sortField = enumOrDefault(prefs[KEY_GLOBAL_SORT_FIELD], GlobalSortField.DATE_MODIFIED)
-        val sortDir = enumOrDefault(prefs[KEY_GLOBAL_SORT_DIR], SortDirection.DESC)
+        val sortField = enumOrDefault(prefs[KEY_GLOBAL_SORT_FIELD], GlobalSortField.NAME)
+        val sortDir = enumOrDefault(prefs[KEY_GLOBAL_SORT_DIR], SortDirection.ASC)
         AppSettings(
             globalSort = GlobalSortConfig(field = sortField, direction = sortDir),
             libraryViewMode = enumOrDefault(prefs[KEY_LIBRARY_VIEW_MODE], LibraryViewMode.LIST),
@@ -55,11 +57,13 @@ class UserPreferences(private val context: Context) {
             upscalePreset = enumOrDefault(prefs[KEY_UPSCALE_PRESET], UpscalePreset.OFF),
             ambientModeEnabled = prefs[KEY_AMBIENT_MODE] ?: false,
             renderProfile = prefs[KEY_RENDER_PROFILE] ?: "auto",
-            debandEnabled = prefs[KEY_DEBAND] ?: false,
+            debandEnabled = prefs[KEY_DEBAND] ?: true,
             hwdecMode = enumOrDefault(prefs[KEY_HWDEC_MODE], HwDecMode.HW_PLUS),
             audioOutputMode = enumOrDefault(prefs[KEY_AO_MODE], AudioOutputMode.AUDIOTRACK),
             audioDspPreset = enumOrDefault(prefs[KEY_AUDIO_DSP_PRESET], AudioDspPreset.STUDIO_PURE),
             oledAccent = enumOrDefault(prefs[KEY_OLED_ACCENT], OledAccent.CYAN),
+            themeMode = enumOrDefault(prefs[KEY_THEME_MODE], AppThemeMode.OLED_BLACK),
+            autoAiUpscale = prefs[KEY_AUTO_AI_UPSCALE] ?: true,
             autoSkipIntroHint = prefs[KEY_SKIP_INTRO] ?: true,
             autoPlayNext = prefs[KEY_AUTO_PLAY_NEXT] ?: true,
             autoResumeAfterUnlock = prefs[KEY_AUTO_RESUME_UNLOCK] ?: true,
@@ -73,6 +77,8 @@ class UserPreferences(private val context: Context) {
             subCharset = prefs[KEY_SUB_CHARSET] ?: "auto",
             subFontColorHex = prefs[KEY_SUB_COLOR] ?: "#FFFFFFFF",
             subBackgroundEnabled = prefs[KEY_SUB_BG_ENABLED] ?: false,
+            subFontName = prefs[KEY_SUB_FONT_NAME] ?: SubtitleFont.JETBRAINS_MONO_SEMIBOLD.mpvFontName,
+            subAssOverride = prefs[KEY_SUB_ASS_OVERRIDE] ?: true,
             preferredSubLanguage = prefs[KEY_SUB_LANG] ?: "en",
             openSubtitlesApiKey = prefs[KEY_OPENSUB_API_KEY].orEmpty(),
             subDlApiKey = prefs[KEY_SUBDL_API_KEY].orEmpty(),
@@ -112,6 +118,8 @@ class UserPreferences(private val context: Context) {
     suspend fun setAudioOutputMode(mode: AudioOutputMode) = edit { it[KEY_AO_MODE] = mode.name }
     suspend fun setAudioDspPreset(preset: AudioDspPreset) = edit { it[KEY_AUDIO_DSP_PRESET] = preset.name }
     suspend fun setOledAccent(accent: OledAccent) = edit { it[KEY_OLED_ACCENT] = accent.name }
+    suspend fun setThemeMode(mode: AppThemeMode) = edit { it[KEY_THEME_MODE] = mode.name }
+    suspend fun setAutoAiUpscale(enabled: Boolean) = edit { it[KEY_AUTO_AI_UPSCALE] = enabled }
     suspend fun setAutoSkipIntroHint(enabled: Boolean) = edit { it[KEY_SKIP_INTRO] = enabled }
     suspend fun setAutoPlayNext(enabled: Boolean) = edit { it[KEY_AUTO_PLAY_NEXT] = enabled }
     suspend fun setAutoResumeAfterUnlock(enabled: Boolean) = edit { it[KEY_AUTO_RESUME_UNLOCK] = enabled }
@@ -122,6 +130,8 @@ class UserPreferences(private val context: Context) {
     suspend fun setSubCharset(charset: String) = edit { it[KEY_SUB_CHARSET] = charset }
     suspend fun setSubFontColorHex(hex: String) = edit { it[KEY_SUB_COLOR] = hex }
     suspend fun setSubBackgroundEnabled(enabled: Boolean) = edit { it[KEY_SUB_BG_ENABLED] = enabled }
+    suspend fun setSubFontName(fontName: String) = edit { it[KEY_SUB_FONT_NAME] = fontName }
+    suspend fun setSubAssOverride(override: Boolean) = edit { it[KEY_SUB_ASS_OVERRIDE] = override }
     suspend fun setPreferredSubLanguage(lang: String) = edit { it[KEY_SUB_LANG] = lang }
     suspend fun setOpenSubtitlesApiKey(key: String) = edit { it[KEY_OPENSUB_API_KEY] = key.trim() }
     suspend fun setSubDlApiKey(key: String) = edit { it[KEY_SUBDL_API_KEY] = key.trim() }
@@ -317,6 +327,8 @@ class UserPreferences(private val context: Context) {
         val KEY_AO_MODE = stringPreferencesKey("ao_mode")
         val KEY_AUDIO_DSP_PRESET = stringPreferencesKey("audio_dsp_preset")
         val KEY_OLED_ACCENT = stringPreferencesKey("oled_accent")
+        val KEY_THEME_MODE = stringPreferencesKey("app_theme_mode")
+        val KEY_AUTO_AI_UPSCALE = booleanPreferencesKey("auto_ai_upscale")
         val KEY_SKIP_INTRO = booleanPreferencesKey("skip_intro")
         val KEY_AUTO_PLAY_NEXT = booleanPreferencesKey("auto_play_next")
         val KEY_NET_CACHE_MB = intPreferencesKey("net_cache_mb")
@@ -329,6 +341,8 @@ class UserPreferences(private val context: Context) {
         val KEY_SUB_CHARSET = stringPreferencesKey("sub_charset")
         val KEY_SUB_COLOR = stringPreferencesKey("sub_color")
         val KEY_SUB_BG_ENABLED = booleanPreferencesKey("sub_bg_enabled")
+        val KEY_SUB_FONT_NAME = stringPreferencesKey("sub_font_name")
+        val KEY_SUB_ASS_OVERRIDE = booleanPreferencesKey("sub_ass_override")
         val KEY_SUB_LANG = stringPreferencesKey("sub_lang")
         val KEY_OPENSUB_API_KEY = stringPreferencesKey("opensub_api_key")
         val KEY_SUBDL_API_KEY = stringPreferencesKey("subdl_api_key")

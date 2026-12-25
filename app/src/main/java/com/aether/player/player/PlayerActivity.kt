@@ -3,8 +3,11 @@ package com.aether.player.player
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.KeyEvent
@@ -26,8 +29,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 
 /**
  * Dedicated zero-recreate `singleTask` Player Activity (`android:configChanges` prevents
- * tearing down `libmpv` on rotation). Routes physical Volume Up/Down keys cleanly to the
- * floating right-side vertical volume capsule (0%–100% system + 101%–200% boost).
+ * tearing down `libmpv` on rotation). Sets solid `#000000` window background and orientation
+ * before `setContent {}` with disabled cross-orientation window animations to eliminate
+ * split portrait/landscape launch glitches.
  */
 class PlayerActivity : ComponentActivity() {
 
@@ -44,6 +48,7 @@ class PlayerActivity : ComponentActivity() {
         val rotation = intent.getIntExtra(EXTRA_ROTATION, 0)
 
         volumeControlStream = AudioManager.STREAM_MUSIC
+        window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
 
         if (isVault) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -56,9 +61,11 @@ class PlayerActivity : ComponentActivity() {
         }
 
         super.onCreate(savedInstanceState)
+        disableTransitionAnimation(open = true)
+
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
 
         val uri = resolveIncomingUri(intent)
@@ -68,7 +75,7 @@ class PlayerActivity : ComponentActivity() {
 
         setContent {
             val liveSettings by app.userPreferences.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
-            AetherTheme(accent = liveSettings.oledAccent) {
+            AetherTheme(accent = liveSettings.oledAccent, themeMode = com.aether.player.core.model.AppThemeMode.OLED_BLACK) {
                 PlayerScreen(
                     mediaKey = mediaKey,
                     uri = uri,
@@ -79,6 +86,21 @@ class PlayerActivity : ComponentActivity() {
                     onGoHome = { finish() },
                 )
             }
+        }
+    }
+
+    override fun finish() {
+        super.finish()
+        disableTransitionAnimation(open = false)
+    }
+
+    private fun disableTransitionAnimation(open: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val type = if (open) OVERRIDE_TRANSITION_OPEN else OVERRIDE_TRANSITION_CLOSE
+            overrideActivityTransition(type, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
         }
     }
 
@@ -145,6 +167,7 @@ class PlayerActivity : ComponentActivity() {
 
         fun launchVideo(context: Context, video: VideoItem) {
             val intent = Intent(context, PlayerActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
                 putExtra(EXTRA_MEDIA_KEY, video.mediaKey)
                 putExtra(EXTRA_URI, video.contentUri)
                 putExtra(EXTRA_TITLE, video.cleanTitle.ifBlank { video.title })
@@ -167,6 +190,7 @@ class PlayerActivity : ComponentActivity() {
             mediaKey: String = uri,
         ) {
             val intent = Intent(context, PlayerActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
                 putExtra(EXTRA_MEDIA_KEY, mediaKey)
                 putExtra(EXTRA_URI, uri)
                 putExtra(EXTRA_TITLE, title.orEmpty())

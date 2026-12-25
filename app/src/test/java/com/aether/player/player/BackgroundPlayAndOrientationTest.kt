@@ -33,8 +33,16 @@ class BackgroundPlayAndOrientationTest {
             controller.onHostPause(isPlaying = true, isInPip = false, mode = BackgroundPlayMode.ALWAYS),
         )
 
-        // Returning to foreground resets manual arm flag so future accidental exits pause normally
+        // Toggle-armed mode: returning to foreground KEEPS armed mode active until explicitly turned off
         controller.onReturnToForeground()
+        assertTrue(controller.isManualBgPlayArmed)
+        assertEquals(
+            BackgroundExitAction.CONTINUE_BACKGROUND_AUDIO,
+            controller.onHostPause(isPlaying = true, isInPip = false, mode = BackgroundPlayMode.ALWAYS),
+        )
+
+        // Disarming via toggle returns to pause-on-exit default
+        controller.toggleArmedBackgroundPlay()
         assertFalse(controller.isManualBgPlayArmed)
         assertEquals(
             BackgroundExitAction.PAUSE_AND_STOP_SERVICE,

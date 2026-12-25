@@ -51,24 +51,28 @@ class BackgroundPlayController {
         }
     }
 
+    /** Toggles Background Play armed mode without exiting or starting the service immediately. */
+    fun toggleArmedBackgroundPlay(): Boolean {
+        isManualBgPlayArmed = !isManualBgPlayArmed
+        autoBgForSession = isManualBgPlayArmed
+        return isManualBgPlayArmed
+    }
+
     /** Called ONLY when the user explicitly clicks the HUD Background Play button. */
     fun armManualBackgroundPlay(): Boolean {
         isManualBgPlayArmed = true
-        isBackgroundServiceActive = true
+        autoBgForSession = true
         return true
     }
 
     /** Called on long-press of the Headphones button for the current video session. */
     fun toggleAutoBgForSession(): Boolean {
-        autoBgForSession = !autoBgForSession
-        if (autoBgForSession) {
-            isManualBgPlayArmed = true
-        }
-        return autoBgForSession
+        return toggleArmedBackgroundPlay()
     }
 
     /** Called when the user returns to the foreground player screen. */
     fun onReturnToForeground() {
+        // Keep armed mode active until the user explicitly turns it off or closes notification/mini-player.
         isManualBgPlayArmed = autoBgForSession
         isBackgroundServiceActive = false
     }

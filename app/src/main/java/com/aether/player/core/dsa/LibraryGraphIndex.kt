@@ -58,6 +58,13 @@ object LibraryGraphIndex {
             val newest = folderNewest[path]
             val totalSize = folderSizes[path] ?: 0L
             val count = items.size
+            val candidateUris = buildList(minOf(count, 6)) {
+                newest?.contentUri?.let { add(it) }
+                for (v in items) {
+                    if (size >= 6) break
+                    if (v.contentUri != newest?.contentUri) add(v.contentUri)
+                }
+            }
             folders.add(
                 FolderGroup(
                     folderPath = path,
@@ -69,6 +76,7 @@ object LibraryGraphIndex {
                     previewDateModifiedSec = newest?.dateModifiedSec ?: 0L,
                     previewDurationMs = newest?.durationMs ?: 0L,
                     subtitleLabel = "${if (count == 1) "1 item" else "$count items"} · ${Formatters.formatFileSize(totalSize)}",
+                    candidateUris = candidateUris,
                 ),
             )
         }

@@ -2,7 +2,6 @@
 //!HOOK LUMA
 //!BIND HOOKED
 //!DESC Anime4K Upscale S x2
-//!WHEN OUTPUT.w LUMA.w / 1.15 > OUTPUT.h LUMA.h / 1.15 > *
 //!WIDTH LUMA.w 2 *
 //!HEIGHT LUMA.h 2 *
 

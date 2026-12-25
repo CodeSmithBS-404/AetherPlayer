@@ -17,15 +17,19 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -50,6 +54,8 @@ import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.Button
@@ -99,7 +105,7 @@ import kotlinx.coroutines.flow.StateFlow
 private val FrostedPillBg = Color(0xB80B101B)
 private val FrostedPillBorder = Color(0x1FFFFFFF)
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun PlayerHud(
     state: PlayerUiState,
@@ -112,6 +118,8 @@ fun PlayerHud(
     onSeekBy: (Double) -> Unit,
     onPrevChapter: () -> Unit,
     onNextChapter: () -> Unit,
+    onPrevVideo: () -> Unit = {},
+    onNextVideo: () -> Unit = {},
     onEnterBackgroundPlay: () -> Unit,
     onLongPressBackgroundPlay: () -> Unit,
     onEnterPip: () -> Unit,
@@ -130,11 +138,14 @@ fun PlayerHud(
     onSubDelayChange: (Long) -> Unit,
     onPickExternalSub: () -> Unit,
     onUpdateSubStyle: (Int, Int, Float, String, Boolean) -> Unit,
+    onSelectSubFont: (String) -> Unit = {},
+    onToggleSubAssOverride: (Boolean) -> Unit = {},
     onSetPreferredSubLang: (String) -> Unit,
     onSearchOnlineSubs: (String, String, String, String) -> Unit,
     onDownloadOnlineSub: (OnlineSubtitleResult) -> Unit,
     onSelectUpscalePreset: (UpscalePreset) -> Unit,
     onToggleCompareBypass: () -> Unit,
+    onSetCompareBypass: (Boolean) -> Unit = {},
     onToggleDeband: () -> Unit,
     onUpdateVideoEq: (VideoEqState) -> Unit,
     onSetSpeed: (Double) -> Unit,
@@ -163,7 +174,7 @@ fun PlayerHud(
 
     // Hold-anywhere for 2.0x Speed floating top-center pill
     if (state.isHoldSpeedActive) {
-        Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 18.dp), contentAlignment = Alignment.TopCenter) {
+        Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout)).padding(top = 18.dp), contentAlignment = Alignment.TopCenter) {
             GlassPill {
                 Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("${state.settings.holdSpeed}x", color = Color.White, style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold))
@@ -175,7 +186,7 @@ fun PlayerHud(
 
     AnimatedVisibility(visible = state.skipChapterPrompt != null && state.screenLockMode == ScreenLockMode.NONE, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
         state.skipChapterPrompt?.let { chapter ->
-            Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(end = 18.dp, bottom = 148.dp), contentAlignment = Alignment.BottomEnd) {
+            Box(modifier = Modifier.fillMaxSize().navigationBarsPadding().padding(end = 18.dp, bottom = 148.dp), contentAlignment = Alignment.BottomEnd) {
                 Row(
                     modifier = Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary).clickable(onClick = onSkipIntro).padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -190,7 +201,7 @@ fun PlayerHud(
 
     AnimatedVisibility(visible = state.upNextVideo != null && state.screenLockMode == ScreenLockMode.NONE, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
         state.upNextVideo?.let { next ->
-            Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(18.dp), contentAlignment = Alignment.BottomEnd) {
+            Box(modifier = Modifier.fillMaxSize().navigationBarsPadding().padding(18.dp), contentAlignment = Alignment.BottomEnd) {
                 Column(
                     modifier = Modifier.width(264.dp).clip(RoundedCornerShape(16.dp)).background(FrostedPillBg).border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(16.dp)).padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -208,7 +219,7 @@ fun PlayerHud(
 
     if (state.screenLockMode != ScreenLockMode.NONE) {
         AnimatedVisibility(visible = state.isHudVisible, enter = fadeIn(), exit = fadeOut()) {
-            Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(24.dp), contentAlignment = Alignment.TopStart) {
+            Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout)).padding(horizontal = 24.dp, vertical = 20.dp), contentAlignment = Alignment.TopStart) {
                 GlassPill {
                     Row(
                         modifier = Modifier.clickable { onSetLockMode(ScreenLockMode.NONE) }.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -227,10 +238,16 @@ fun PlayerHud(
     AnimatedVisibility(visible = state.isHudVisible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) {
             // Soft edge scrims so controls stay crisp over bright HDR scenes
-            Box(modifier = Modifier.fillMaxWidth().height(92.dp).align(Alignment.TopCenter).background(Brush.verticalGradient(listOf(Color(0x99000000), Color.Transparent))))
+            Box(modifier = Modifier.fillMaxWidth().height(112.dp).align(Alignment.TopCenter).background(Brush.verticalGradient(listOf(Color(0xA6000000), Color.Transparent))))
             Box(modifier = Modifier.fillMaxWidth().height(190.dp).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000)))))
 
-            Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout))
+                    .navigationBarsPadding()
+                    .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 10.dp),
+            ) {
                 // --- TOP ROW: Three Separated Frosted Pills ---
                 Row(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
@@ -275,21 +292,24 @@ fun PlayerHud(
                     // Pill 3: [Headphones (BgPlay) | PiP | Lock]
                     GlassPill {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            val bgArmed = state.autoBgForSession || state.isManualBgPlayArmed
                             Box(
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape)
+                                    .background(if (bgArmed) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else Color.Transparent)
+                                    .border(if (bgArmed) 1.dp else 0.dp, if (bgArmed) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else Color.Transparent, CircleShape)
                                     .combinedClickable(onClick = onEnterBackgroundPlay, onLongClick = onLongPressBackgroundPlay),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     Icons.Rounded.Headphones,
                                     "Background Play",
-                                    tint = if (state.autoBgForSession || state.isManualBgPlayArmed) MaterialTheme.colorScheme.primary else Color.White,
+                                    tint = if (bgArmed) MaterialTheme.colorScheme.primary else Color.White,
                                     modifier = Modifier.size(19.dp),
                                 )
-                                if (state.autoBgForSession) {
-                                    Box(modifier = Modifier.align(Alignment.TopEnd).offset(x = (-6).dp, y = 6.dp).size(6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                                if (bgArmed) {
+                                    Box(modifier = Modifier.align(Alignment.TopEnd).offset(x = (-5).dp, y = 5.dp).size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
                                 }
                             }
                             IconButton(onClick = onEnterPip, modifier = Modifier.size(36.dp)) {
@@ -302,13 +322,14 @@ fun PlayerHud(
                     }
                 }
 
-                // --- CENTER TRANSPORT CONTROLS: Dark Circular Buttons + Glowing Cyan Ring ---
+                // --- CENTER TRANSPORT CONTROLS: Prev Video | -10s | Play/Pause | +10s | Next Video ---
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(34.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    CenterCircleButton(Icons.Rounded.Replay10, "Back", 56, 28, primary = false) { onSeekBy(-state.settings.doubleTapSeekSec.toDouble()) }
+                    CenterCircleButton(Icons.Rounded.SkipPrevious, "Previous Video", 46, 22, primary = false, onClick = onPrevVideo)
+                    CenterCircleButton(Icons.Rounded.Replay10, "Back", 54, 26, primary = false) { onSeekBy(-state.settings.doubleTapSeekSec.toDouble()) }
                     CenterCircleButton(
                         icon = if (state.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                         desc = if (state.isPaused) "Play" else "Pause",
@@ -317,7 +338,8 @@ fun PlayerHud(
                         primary = true,
                         onClick = onTogglePlayPause,
                     )
-                    CenterCircleButton(Icons.Rounded.Forward10, "Forward", 56, 28, primary = false) { onSeekBy(state.settings.doubleTapSeekSec.toDouble()) }
+                    CenterCircleButton(Icons.Rounded.Forward10, "Forward", 54, 26, primary = false) { onSeekBy(state.settings.doubleTapSeekSec.toDouble()) }
+                    CenterCircleButton(Icons.Rounded.SkipNext, "Next Video", 46, 22, primary = false, onClick = onNextVideo)
                 }
 
                 // --- BOTTOM DOCK: Thick Capsule Seekbar Pill + Split Bottom Action Pills ---
@@ -325,16 +347,33 @@ fun PlayerHud(
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Optional YouTube-style tappable Chapter Title
-                    state.currentChapterTitle?.let { chTitle ->
-                        GlassPill(modifier = Modifier.clickable { onOpenSheet(PlayerSheet.CHAPTERS) }) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(chTitle, style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary, fontSize = 11.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("›", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
+                    // Chapter quick-nav row when embedded chapters exist
+                    if (state.chapters.size > 1 || state.currentChapterTitle != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (state.chapters.size > 1) {
+                                GlassPill(modifier = Modifier.clickable(onClick = onPrevChapter)) {
+                                    Text("‹ Prev Ch", style = MaterialTheme.typography.labelSmall.copy(color = Color.White, fontSize = 10.5.sp), modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), maxLines = 1, softWrap = false)
+                                }
+                            }
+                            state.currentChapterTitle?.let { chTitle ->
+                                GlassPill(modifier = Modifier.weight(1f, fill = false).clickable { onOpenSheet(PlayerSheet.CHAPTERS) }) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(chTitle, style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary, fontSize = 11.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("›", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                            if (state.chapters.size > 1) {
+                                GlassPill(modifier = Modifier.clickable(onClick = onNextChapter)) {
+                                    Text("Next Ch ›", style = MaterialTheme.typography.labelSmall.copy(color = Color.White, fontSize = 10.5.sp), modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }
@@ -406,7 +445,7 @@ fun PlayerHud(
     }
 
     AnimatedVisibility(visible = state.toastMessage != null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 64.dp), contentAlignment = Alignment.TopCenter) {
+        Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout)).padding(top = 74.dp), contentAlignment = Alignment.TopCenter) {
             state.toastMessage?.let { msg ->
                 GlassPill { Text(msg, color = Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)) }
             }
@@ -423,12 +462,14 @@ fun PlayerHud(
             onSubDelayChange = onSubDelayChange,
             onPickExternalSub = onPickExternalSub,
             onUpdateStyle = onUpdateSubStyle,
+            onSelectSubFont = onSelectSubFont,
+            onToggleSubAssOverride = onToggleSubAssOverride,
             onSetPreferredLang = onSetPreferredSubLang,
             onSearchOnline = onSearchOnlineSubs,
             onDownloadOnline = onDownloadOnlineSub,
             onDismiss = onCloseSheet,
         )
-        PlayerSheet.VIDEO -> VideoUpscaleSheet(state, onSelectUpscalePreset, onToggleCompareBypass, onToggleDeband, onUpdateVideoEq, onCloseSheet)
+        PlayerSheet.VIDEO -> VideoUpscaleSheet(state, onSelectUpscalePreset, onToggleCompareBypass, onSetCompareBypass, onToggleDeband, onUpdateVideoEq, onCloseSheet)
         PlayerSheet.SPEED -> SpeedSheet(state.speed, onSetSpeed, onCloseSheet)
         PlayerSheet.QUEUE -> VideoQueueSheet(state.mediaKey, { v -> onPlayQueueVideo(v) }, onCloseSheet)
         PlayerSheet.INFO -> VideoInfoSheet(state.videoInfo, onCloseSheet)

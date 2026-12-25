@@ -28,9 +28,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Fingerprint
@@ -85,7 +87,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
-fun VaultScreen() {
+fun VaultScreen(
+    onBack: () -> Unit = {},
+) {
     val context = LocalContext.current
     val app = context.applicationContext as AetherApplication
     val vaultRepo = app.vaultRepository
@@ -203,52 +207,59 @@ fun VaultScreen() {
     }
 
     if (!unlocked) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(OledBlack)
-                .padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
+        Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to Library", tint = MaterialTheme.colorScheme.onBackground)
+            }
+            Column(
                 modifier = Modifier
-                    .size(76.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), CircleShape),
-                contentAlignment = Alignment.Center,
+                    .fillMaxSize()
+                    .padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(Icons.Rounded.Fingerprint, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(38.dp))
-            }
-            Spacer(Modifier.height(20.dp))
-            Text("Private Vault Locked", style = MaterialTheme.typography.headlineSmall)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Videos are encrypted with hardware-backed AES-256-CTR inside private storage, streamed with zero plaintext on disk, and shielded from screenshots & Recents.",
-                style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.Center,
-            )
-            authError?.let { err ->
-                Spacer(Modifier.height(12.dp))
-                Text(err, color = Color(0xFFFF8A80), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
-            }
-            Spacer(Modifier.height(24.dp))
-            Button(
-                onClick = { triggerBiometricUnlock() },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.height(48.dp),
-            ) {
-                Icon(Icons.Rounded.Lock, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Unlock with Biometrics", fontWeight = FontWeight.SemiBold)
+                Box(
+                    modifier = Modifier
+                        .size(76.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Fingerprint, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(38.dp))
+                }
+                Spacer(Modifier.height(20.dp))
+                Text("Private Vault Locked", style = MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Videos are encrypted with hardware-backed AES-256-CTR inside private storage, streamed with zero plaintext on disk, and shielded from screenshots & Recents.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                )
+                authError?.let { err ->
+                    Spacer(Modifier.height(12.dp))
+                    Text(err, color = Color(0xFFFF8A80), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                }
+                Spacer(Modifier.height(24.dp))
+                Button(
+                    onClick = { triggerBiometricUnlock() },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.height(48.dp),
+                ) {
+                    Icon(Icons.Rounded.Lock, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Unlock with Biometrics", fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     } else {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(OledBlack)
+                .background(MaterialTheme.colorScheme.background)
                 .padding(horizontal = 16.dp),
         ) {
             Row(
@@ -257,6 +268,9 @@ fun VaultScreen() {
                     .padding(vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to Library", tint = MaterialTheme.colorScheme.onBackground)
+                }
                 Icon(Icons.Rounded.Shield, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -289,11 +303,14 @@ fun VaultScreen() {
                     )
                 }
             } else {
+                val vaultListState = rememberLazyListState()
                 LazyColumn(
+                    state = vaultListState,
+                    reverseLayout = false,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp),
+                    contentPadding = PaddingValues(bottom = 10.dp),
                 ) {
-                    items(items, key = { it.id }) { item ->
+                    items(items, key = { it.id }, contentType = { "vault_item" }) { item ->
                         val thumbBitmap by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = item.id, key2 = item.thumbPath) {
                             value = withContext(Dispatchers.IO) {
                                 val bytes = vaultRepo.decryptThumbnail(item) ?: return@withContext null
@@ -345,12 +362,15 @@ fun VaultScreen() {
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(item.displayTitle, style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
+                                val metaLabel = remember(item.sizeBytes, item.durationMs) {
                                     buildString {
                                         append(Formatters.formatFileSize(item.sizeBytes))
                                         if (item.durationMs > 0L) append(" · ").append(Formatters.formatDurationMs(item.durationMs))
-                                    },
+                                    }
+                                }
+                                Text(item.displayTitle, style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    metaLabel,
                                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp),
                                 )
                             }

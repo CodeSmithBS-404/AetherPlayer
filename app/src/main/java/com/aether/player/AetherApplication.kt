@@ -13,6 +13,7 @@ import coil3.request.crossfade
 import com.aether.player.core.crash.CrashLogger
 import com.aether.player.core.model.AppSettings
 import com.aether.player.core.shader.ShaderAssets
+import com.aether.player.core.util.FontAssets
 import com.aether.player.data.local.AetherDatabase
 import com.aether.player.data.media.MediaStoreScanner
 import com.aether.player.data.media.PersistentThumbnailRepository
@@ -61,10 +62,11 @@ class AetherApplication : Application(), SingletonImageLoader.Factory {
         vaultRepository = VaultRepository(this, database.vaultDao())
         thumbnailRepository = PersistentThumbnailRepository(this)
 
-        // Zero blocking main-thread work! Only extract shaders & hydrate latestSettings asynchronously.
+        // Zero blocking main-thread work! Only extract shaders, fonts & hydrate latestSettings asynchronously.
         // Do NOT call MPVLib.create() during Application.onCreate() so Frame 1 opens in <100 ms.
         appScope.launch {
             ShaderAssets.ensureExtracted(this@AetherApplication)
+            FontAssets.ensureExtracted(this@AetherApplication)
             latestSettings = runCatching { userPreferences.settings.first() }.getOrDefault(AppSettings())
         }
         appScope.launch {

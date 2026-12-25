@@ -82,8 +82,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aether.player.core.model.OrientationDecision
 import com.aether.player.core.model.ScreenLockMode
 import com.aether.player.core.util.Formatters
+import com.aether.player.player.AetherPlaybackEngine
 import com.aether.player.player.PlayerViewModel
 import com.aether.player.ui.theme.OledBlack
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -139,8 +142,22 @@ fun PlayerScreen(
         }
     }
 
+    val configuration = LocalConfiguration.current
+
+    BackHandler {
+        viewModel.onExplicitExit()
+        onBack()
+    }
+
     LaunchedEffect(mediaKey, uri) {
-        viewModel.loadMedia(mediaKey = mediaKey, uri = uri, titleOverride = title, isVault = isVault)
+        if (!AetherPlaybackEngine.isSameMediaLoaded(uri, mediaKey) || state.mediaKey != mediaKey) {
+            viewModel.loadMedia(mediaKey = mediaKey, uri = uri, titleOverride = title, isVault = isVault)
+        }
+    }
+
+    // Dynamically lift subtitles above the thick seekbar whenever HUD visibility or orientation changes
+    LaunchedEffect(state.isHudVisible, state.screenLockMode, configuration.orientation) {
+        viewModel.applySubMarginForHud(state.isHudVisible && state.screenLockMode == ScreenLockMode.NONE)
     }
 
     // Physical Volume Up / Down hardware keys update system volume / boost and show right-side vertical capsule
@@ -170,27 +187,30 @@ fun PlayerScreen(
 
     LaunchedEffect(lastVolumeEventAt) {
         if (lastVolumeEventAt > 0L) {
-            delay(1500L)
-            if (System.currentTimeMillis() - lastVolumeEventAt >= 1450L) showVolumeBar = false
+            delay(900L)
+            if (System.currentTimeMillis() - lastVolumeEventAt >= 850L) showVolumeBar = false
         }
     }
 
     LaunchedEffect(lastBrightnessEventAt) {
         if (lastBrightnessEventAt > 0L) {
-            delay(1500L)
-            if (System.currentTimeMillis() - lastBrightnessEventAt >= 1450L) showBrightnessBar = false
+            delay(900L)
+            if (System.currentTimeMillis() - lastBrightnessEventAt >= 850L) showBrightnessBar = false
         }
     }
 
     LaunchedEffect(state.requestedOrientationDecision) {
         val decision = state.requestedOrientationDecision ?: return@LaunchedEffect
-        if (state.isAudioOnly) {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-            return@LaunchedEffect
+        val target = if (state.isAudioOnly) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        } else {
+            when (decision) {
+                OrientationDecision.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                OrientationDecision.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            }
         }
-        activity?.requestedOrientation = when (decision) {
-            OrientationDecision.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            OrientationDecision.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        if (activity?.requestedOrientation != target) {
+            activity?.requestedOrientation = target
         }
     }
 
@@ -208,6 +228,7 @@ fun PlayerScreen(
                     ACTION_PIP_PLAY_PAUSE -> viewModel.togglePlayPause()
                     ACTION_PIP_REWIND -> viewModel.seekBy(-10.0)
                     ACTION_PIP_FORWARD -> viewModel.seekBy(10.0)
+                    AudioManager.ACTION_AUDIO_BECOMING_NOISY -> viewModel.pauseForAudioBecomingNoisy()
                 }
             }
         }
@@ -215,6 +236,7 @@ fun PlayerScreen(
             addAction(ACTION_PIP_PLAY_PAUSE)
             addAction(ACTION_PIP_REWIND)
             addAction(ACTION_PIP_FORWARD)
+            addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         }
         ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
@@ -268,12 +290,13 @@ fun PlayerScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     val pip = activity?.isInPictureInPictureMode == true
+                    val changingConfig = activity?.isChangingConfigurations == true
                     isInPipMode = pip
-                    viewModel.onHostPause(isInPip = pip)
+                    viewModel.onHostPause(isInPip = pip, isChangingConfig = changingConfig)
                 }
-                Lifecycle.Event.ON_RESUME -> {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
                     isInPipMode = activity?.isInPictureInPictureMode == true
                     viewModel.onHostResume()
                 }
@@ -484,17 +507,19 @@ fun PlayerScreen(
             PlayerHud(
                 state = state,
                 positionFlow = viewModel.positionSec,
-                onBack = { viewModel.persistPlaybackState(); onBack() },
-                onGoHome = { viewModel.persistPlaybackState(); onGoHome() },
+                onBack = { viewModel.onExplicitExit(); onBack() },
+                onGoHome = { viewModel.onExplicitExit(); onGoHome() },
                 onTogglePlayPause = viewModel::togglePlayPause,
                 onSeekTo = viewModel::seekTo,
                 onSeekFast = viewModel::seekFastKeyframe,
                 onSeekBy = viewModel::seekBy,
                 onPrevChapter = { viewModel.skipChapterBy(-1) },
                 onNextChapter = { viewModel.skipChapterBy(1) },
+                onPrevVideo = { viewModel.playAdjacentVideo(-1) },
+                onNextVideo = { viewModel.playAdjacentVideo(1) },
                 onEnterBackgroundPlay = {
-                    viewModel.enterManualBackgroundPlay()
-                    onBack()
+                    // Toggle-armed mode: NEVER auto-exit or switch to audio-only when tapped!
+                    viewModel.toggleBackgroundPlayArmed()
                 },
                 onLongPressBackgroundPlay = viewModel::toggleAutoBgForSession,
                 onEnterPip = { enterPip() },
@@ -513,11 +538,14 @@ fun PlayerScreen(
                 onSubDelayChange = viewModel::setSubDelayMs,
                 onPickExternalSub = { subPicker.launch(arrayOf("*/*")) },
                 onUpdateSubStyle = { size, pos, border, color, bg -> viewModel.updateSubtitleStyle(size, pos, border, color, bg) },
+                onSelectSubFont = viewModel::setSubtitleFont,
+                onToggleSubAssOverride = viewModel::setSubAssOverride,
                 onSetPreferredSubLang = viewModel::setPreferredSubLanguage,
                 onSearchOnlineSubs = viewModel::searchOnlineSubtitles,
                 onDownloadOnlineSub = viewModel::downloadAndApplyOnlineSubtitle,
                 onSelectUpscalePreset = viewModel::setUpscalePreset,
                 onToggleCompareBypass = viewModel::toggleCompareBypass,
+                onSetCompareBypass = viewModel::setCompareBypass,
                 onToggleDeband = viewModel::toggleDeband,
                 onUpdateVideoEq = viewModel::updateVideoEq,
                 onSetSpeed = viewModel::setSpeed,
@@ -540,37 +568,37 @@ fun PlayerScreen(
             )
         }
 
-        // --- LEFT-SIDE Vertical Brightness Capsule (fills BOTTOM UPWARD + crisp label/percentage) ---
+        // --- UPPER-CENTER Frosted Thick-Bar Brightness Overlay (above center controls, never blocks Play/Pause or subs) ---
         AnimatedVisibility(
             visible = showBrightnessBar && !isInPipMode,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier.align(Alignment.CenterStart).padding(start = 24.dp),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 82.dp),
         ) {
             val pct = (((brightnessLevel + 0.45f) / 1.45f) * 100).toInt().coerceIn(0, 100)
-            VerticalCapsuleSlider(
-                label = "Bright",
-                fraction = pct / 100f,
+            UpperCenterThickBarOverlay(
+                label = "Brightness",
                 percentText = "$pct%",
+                fraction = pct / 100f,
                 fillColor = MaterialTheme.colorScheme.primary,
                 icon = Icons.Rounded.BrightnessHigh,
             )
         }
 
-        // --- RIGHT-SIDE Vertical Volume / Boost Capsule (fills BOTTOM UPWARD: Cyan 0-100%, Amber 101-200%) ---
+        // --- UPPER-CENTER Frosted Thick-Bar Volume / Boost Overlay (Cyan 0-100%, Amber 101-200%) ---
         AnimatedVisibility(
             visible = showVolumeBar && !isInPipMode,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 24.dp),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 82.dp),
         ) {
             val isBoost = volumeDisplayPercent > 100
             val barColor = if (isBoost) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary
             val icon = if (volumeDisplayPercent == 0) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp
-            VerticalCapsuleSlider(
+            UpperCenterThickBarOverlay(
                 label = if (isBoost) "Boost" else "Volume",
-                fraction = (volumeDisplayPercent / 200f).coerceIn(0f, 1f),
                 percentText = "$volumeDisplayPercent%",
+                fraction = (volumeDisplayPercent / 200f).coerceIn(0f, 1f),
                 fillColor = barColor,
                 icon = icon,
             )
@@ -589,6 +617,70 @@ fun PlayerScreen(
             Box(modifier = Modifier.fillMaxSize().background(Color(0xCC000000)).padding(32.dp), contentAlignment = Alignment.Center) {
                 Text(message, style = MaterialTheme.typography.titleMedium.copy(color = Color(0xFFFF8A80)), textAlign = TextAlign.Center)
             }
+        }
+    }
+}
+
+@Composable
+private fun UpperCenterThickBarOverlay(
+    label: String,
+    percentText: String,
+    fraction: Float,
+    fillColor: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+) {
+    Column(
+        modifier = Modifier
+            .width(232.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0xCC0B101B))
+            .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(24.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        androidx.compose.foundation.layout.Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(icon, label, tint = fillColor, modifier = Modifier.size(18.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                softWrap = false,
+            )
+            Text(
+                text = percentText,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    color = fillColor,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(11.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color(0x36FFFFFF)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(50))
+                    .background(fillColor),
+            )
         }
     }
 }

@@ -4,6 +4,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -73,6 +76,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -89,6 +93,7 @@ import com.aether.player.core.model.AudioEqState
 import com.aether.player.core.model.BookmarkItem
 import com.aether.player.core.model.ChapterInfo
 import com.aether.player.core.model.ScreenLockMode
+import com.aether.player.core.model.SubtitleFont
 import com.aether.player.core.model.UpscalePreset
 import com.aether.player.core.model.VideoEqState
 import com.aether.player.core.model.VideoInfoSnapshot
@@ -318,6 +323,8 @@ fun SubtitleSuiteSheet(
     onSubDelayChange: (Long) -> Unit,
     onPickExternalSub: () -> Unit,
     onUpdateStyle: (Int, Int, Float, String, Boolean) -> Unit,
+    onSelectSubFont: (String) -> Unit = {},
+    onToggleSubAssOverride: (Boolean) -> Unit = {},
     onSetPreferredLang: (String) -> Unit,
     onSearchOnline: (String, String, String, String) -> Unit,
     onDownloadOnline: (OnlineSubtitleResult) -> Unit,
@@ -357,39 +364,24 @@ fun SubtitleSuiteSheet(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = activeTab == 0, onClick = { activeTab = 0 }, label = { Text("Tracks & Style") })
-                FilterChip(selected = activeTab == 1, onClick = { activeTab = 1 }, label = { Text("Download Online") })
+                FilterChip(selected = activeTab == 0, onClick = { activeTab = 0 }, label = { Text("Tracks") })
+                FilterChip(selected = activeTab == 1, onClick = { activeTab = 1 }, label = { Text("Device") })
+                FilterChip(selected = activeTab == 2, onClick = { activeTab = 2 }, label = { Text("Online") })
             }
 
             if (activeTab == 0) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Sync", style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp))
                     Spacer(Modifier.weight(1f))
                     OutlinedButton(onClick = { onSubDelayChange(state.subDelayMs - 50L) }) { Text("-50ms") }
-                    Text("${if (state.subDelayMs >= 0) "+" else ""}${state.subDelayMs}ms", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        "${if (state.subDelayMs >= 0) "+" else ""}${state.subDelayMs}ms",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    )
                     OutlinedButton(onClick = { onSubDelayChange(state.subDelayMs + 50L) }) { Text("+50ms") }
-                }
-
-                if (state.discoveredSubtitles.isNotEmpty()) {
-                    HorizontalDivider(color = OledBorder)
-                    Text("Auto-Discovered Local Subtitles", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    state.discoveredSubtitles.forEach { sub ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(OledSurfaceHigh)
-                                .clickable { onLoadDiscoveredSub(sub.filePath) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Rounded.Subtitles, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(sub.displayName, style = MaterialTheme.typography.bodyMedium.copy(color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(sub.sourceLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
+                    if (state.subDelayMs != 0L) {
+                        OutlinedButton(onClick = { onSubDelayChange(0L) }) { Text("0") }
                     }
                 }
 
@@ -439,6 +431,74 @@ fun SubtitleSuiteSheet(
                         checked = s.subBackgroundEnabled,
                         onCheckedChange = { onUpdateStyle(s.subFontSize, s.subPos, s.subBorderSize, s.subFontColorHex, it) },
                     )
+                }
+
+                HorizontalDivider(color = OledBorder)
+                Text("Subtitle Font", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(SubtitleFont.entries) { font ->
+                        FilterChip(
+                            selected = s.subFontName.equals(font.mpvFontName, ignoreCase = true),
+                            onClick = { onSelectSubFont(font.mpvFontName) },
+                            label = { Text(font.label, maxLines = 1, softWrap = false) },
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Override Inbuilt (.ASS) Font", style = MaterialTheme.typography.bodyMedium.copy(color = Color.White))
+                        Text("Apply selected font to embedded styled subtitles", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(
+                        checked = s.subAssOverride,
+                        onCheckedChange = onToggleSubAssOverride,
+                    )
+                }
+            } else if (activeTab == 1) {
+                // --- DEVICE TAB (Auto-discovered local subtitles + SAF picker) ---
+                Button(
+                    onClick = onPickExternalSub,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Browse Device Storage (.srt/.ass/.ssa/.vtt/.sub)")
+                }
+                Text(
+                    "Selected files are copied safely into app storage and auto-loaded next time this video opens.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider(color = OledBorder)
+                Text("Auto-Discovered Local Subtitles", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                if (state.discoveredSubtitles.isEmpty()) {
+                    Text(
+                        "No local subtitle files found in the video folder, Subs/, Subtitles/, or Download/. Tap Browse Device Storage above to pick any file.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                } else {
+                    state.discoveredSubtitles.forEach { sub ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(OledSurfaceHigh)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.Subtitles, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(sub.displayName, style = MaterialTheme.typography.bodyMedium.copy(color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(sub.sourceLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedButton(onClick = { onLoadDiscoveredSub(sub.filePath) }) {
+                                Text("Load", fontSize = 12.sp)
+                            }
+                        }
+                    }
                 }
             } else {
                 // --- DOWNLOAD ONLINE TAB ---
@@ -551,6 +611,7 @@ fun VideoUpscaleSheet(
     state: PlayerUiState,
     onSelectUpscalePreset: (UpscalePreset) -> Unit,
     onToggleCompareBypass: () -> Unit,
+    onSetCompareBypass: (Boolean) -> Unit = {},
     onToggleDeband: () -> Unit,
     onUpdateVideoEq: (VideoEqState) -> Unit,
     onDismiss: () -> Unit,
@@ -568,10 +629,36 @@ fun VideoUpscaleSheet(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                 Text("AI Upscale & Video EQ", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                OutlinedButton(onClick = onToggleCompareBypass) {
-                    Icon(Icons.Rounded.Compare, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (state.isCompareBypassActive) "Before" else "Compare", fontSize = 12.sp)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (state.isCompareBypassActive) Color(0xFFF59E0B).copy(alpha = 0.22f) else OledSurfaceHigh)
+                        .border(1.dp, if (state.isCompareBypassActive) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), RoundedCornerShape(50))
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                onSetCompareBypass(true)
+                                waitForUpOrCancellation()
+                                onSetCompareBypass(false)
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Compare,
+                        null,
+                        tint = if (state.isCompareBypassActive) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        if (state.isCompareBypassActive) "Original" else "Hold to Compare",
+                        color = if (state.isCompareBypassActive) Color(0xFFF59E0B) else Color.White,
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
 

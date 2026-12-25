@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.provider.OpenableColumns
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -14,6 +15,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -65,6 +69,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -72,6 +77,7 @@ import com.aether.player.AetherApplication
 import com.aether.player.BuildConfig
 import com.aether.player.core.crash.CrashLogger
 import com.aether.player.core.model.AppSettings
+import com.aether.player.core.model.AppThemeMode
 import com.aether.player.core.model.AudioOutputMode
 import com.aether.player.core.model.BackgroundPlayMode
 import com.aether.player.core.model.DefaultOrientation
@@ -91,6 +97,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
@@ -103,6 +110,8 @@ fun SettingsScreen(
 
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
+    BackHandler { onBack() }
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var downloadProgress by remember { mutableFloatStateOf(-1f) }
 
@@ -132,17 +141,18 @@ fun SettingsScreen(
     }
 
     Scaffold(
-        containerColor = OledBlack,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(OledSurface)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .statusBarsPadding()
                     .padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onBackground)
                 }
                 Text("Settings", style = MaterialTheme.typography.headlineSmall)
             }
@@ -163,10 +173,15 @@ fun SettingsScreen(
                     Text(
                         "Installed: v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.8f),
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f),
                     )
                     updateStatus?.let { status ->
-                        Text(status, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            status,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            softWrap = true,
+                        )
                     }
                     if (downloadProgress in 0f..1f) {
                         LinearProgressIndicator(
@@ -174,7 +189,11 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)),
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         OutlinedButton(
                             onClick = {
                                 checkingUpdate = true
@@ -199,7 +218,7 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Rounded.SystemUpdate, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (checkingUpdate) "Checking…" else "Check for Updates")
+                            Text(if (checkingUpdate) "Checking…" else "Check for Updates", maxLines = 1, softWrap = false)
                         }
 
                         val readyUpdate = updateInfo
@@ -219,34 +238,56 @@ fun SettingsScreen(
                                 },
                                 enabled = downloadProgress < 0f,
                             ) {
-                                Text("Install Update")
+                                Text("Install Update", maxLines = 1, softWrap = false)
                             }
                         }
                     }
                 }
             }
 
-            // Appearance / OLED Accent
+            // Appearance: App Theme Switcher + Accent Color
             item {
-                SettingsSection("OLED Appearance") {
-                    Text("Accent Color (Pure #000000 preserved)", style = MaterialTheme.typography.bodyMedium)
+                SettingsSection("Appearance & Theme") {
+                    Text("App Theme", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(AppThemeMode.entries) { mode ->
+                            FilterChip(
+                                selected = settings.themeMode == mode,
+                                onClick = { scope.launch { prefs.setThemeMode(mode) } },
+                                label = { Text(mode.label, maxLines = 1, softWrap = false) },
+                            )
+                        }
+                    }
+                    Text("Accent Color", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(OledAccent.entries) { accent ->
                             val selected = settings.oledAccent == accent
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(if (selected) Color(accent.hex).copy(alpha = 0.22f) else OledBlack)
-                                    .border(1.dp, if (selected) Color(accent.hex) else OledBorder, RoundedCornerShape(50))
+                                    .background(if (selected) Color(accent.hex).copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainerLowest)
+                                    .border(1.dp, if (selected) Color(accent.hex) else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(50))
                                     .clickable { scope.launch { prefs.setOledAccent(accent) } }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Box(Modifier.size(12.dp).clip(CircleShape).background(Color(accent.hex)))
-                                Text(accent.label, style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                Text(accent.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onBackground)
                             }
                         }
+                    }
+                }
+            }
+
+            // Library & Privacy (Watch History)
+            item {
+                SettingsSection("Library & Privacy") {
+                    Text("Clear all saved resume timestamps and Continue Watching history without deleting any media files.", style = MaterialTheme.typography.bodyMedium)
+                    OutlinedButton(onClick = { showClearHistoryDialog = true }) {
+                        Icon(Icons.Rounded.Delete, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Clear Watch History")
                     }
                 }
             }
@@ -254,7 +295,14 @@ fun SettingsScreen(
             // GPU Resolution Upscaling Engine
             item {
                 SettingsSection("GPU Upscaling / Super-Resolution") {
-                    Text("Powered by libplacebo (gpu-next) & bundled GLSL shaders", style = MaterialTheme.typography.bodyMedium)
+                    SettingsSwitch(
+                        "Auto AI Upscale on Start",
+                        "Automatically applies resolution-aware GLSL enhancement (FSR/CAS/FSRCNNX) and caches per-video profiles",
+                        settings.autoAiUpscale,
+                    ) {
+                        scope.launch { prefs.setAutoAiUpscale(it) }
+                    }
+                    Text("Powered by libmpv GLSL shaders with persistent GPU binary cache", style = MaterialTheme.typography.bodyMedium)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         UpscalePreset.entries.forEach { preset ->
                             val selected = settings.upscalePreset == preset
@@ -262,19 +310,20 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else OledBlack)
+                                    .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerLowest)
                                     .border(
                                         0.75.dp,
-                                        if (selected) MaterialTheme.colorScheme.primary else OledBorder,
+                                        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                                         RoundedCornerShape(12.dp),
                                     )
                                     .clickable { scope.launch { prefs.setUpscalePreset(preset) } }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(preset.label, style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), color = if (selected) MaterialTheme.colorScheme.primary else Color.White)
-                                    Text(preset.subtitle, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp))
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(preset.label, style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground, softWrap = true)
+                                    Text(preset.subtitle, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp), softWrap = true)
                                 }
                                 Text(
                                     preset.batteryTag,
@@ -359,7 +408,7 @@ fun SettingsScreen(
                         OutlinedButton(onClick = { shaderPicker.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(settings.customShaderName ?: "Load .glsl / .hook Shader")
+                            Text(settings.customShaderName ?: "Load .glsl / .hook Shader", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (settings.customShaderPath != null) {
                             IconButton(onClick = { scope.launch { prefs.setCustomShader(null, null, false) } }) {
@@ -400,12 +449,15 @@ fun SettingsScreen(
                         }
                     }
                     Text("Audio Output Backend", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         AudioOutputMode.entries.forEach { mode ->
                             FilterChip(
                                 selected = settings.audioOutputMode == mode,
                                 onClick = { scope.launch { prefs.setAudioOutputMode(mode) } },
-                                label = { Text(mode.label) },
+                                label = { Text(mode.label, maxLines = 1, softWrap = false) },
                             )
                         }
                     }
@@ -416,11 +468,13 @@ fun SettingsScreen(
                         HorizontalDivider(color = OledBorder)
                         Text("Saved Device Lip-Sync Profiles", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         settings.bluetoothProfiles.forEach { profile ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
                                 Icon(Icons.Rounded.BluetoothAudio, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(profile.deviceName, style = MaterialTheme.typography.bodyMedium, color = Color.White, modifier = Modifier.weight(1f))
-                                Text("${if (profile.delayMs >= 0) "+" else ""}${profile.delayMs} ms", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                                Text(profile.deviceName, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onBackground, softWrap = true, modifier = Modifier.weight(1f))
+                                Text("${if (profile.delayMs >= 0) "+" else ""}${profile.delayMs} ms", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                                 IconButton(onClick = { scope.launch { prefs.deleteBluetoothProfile(profile.deviceKey) } }) {
                                     Icon(Icons.Rounded.Delete, "Delete profile", modifier = Modifier.size(18.dp))
                                 }
@@ -529,8 +583,11 @@ fun SettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { scope.launch { prefs.setOpenSubtitlesApiKey(osKeyInput); keyStatus = "OpenSubtitles key saved" } }) { Text("Save") }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(onClick = { scope.launch { prefs.setOpenSubtitlesApiKey(osKeyInput); keyStatus = "OpenSubtitles key saved" } }) { Text("Save", maxLines = 1) }
                         OutlinedButton(onClick = {
                             scope.launch {
                                 keyStatus = "Testing OpenSubtitles…"
@@ -538,12 +595,12 @@ fun SettingsScreen(
                                     .onSuccess { keyStatus = it }
                                     .onFailure { keyStatus = "OpenSubtitles test failed: ${it.message}" }
                             }
-                        }) { Text("Test Key") }
+                        }) { Text("Test Key", maxLines = 1) }
                         TextButton(onClick = {
                             runCatching {
                                 context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://www.opensubtitles.com/en/consumers")))
                             }
-                        }) { Text("Get Free") }
+                        }) { Text("Get Free", maxLines = 1) }
                     }
 
                     androidx.compose.material3.OutlinedTextField(
@@ -553,8 +610,11 @@ fun SettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { scope.launch { prefs.setSubDlApiKey(subDlKeyInput); keyStatus = "SubDL key saved" } }) { Text("Save") }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(onClick = { scope.launch { prefs.setSubDlApiKey(subDlKeyInput); keyStatus = "SubDL key saved" } }) { Text("Save", maxLines = 1) }
                         OutlinedButton(onClick = {
                             scope.launch {
                                 keyStatus = "Testing SubDL…"
@@ -562,12 +622,12 @@ fun SettingsScreen(
                                     .onSuccess { keyStatus = it }
                                     .onFailure { keyStatus = "SubDL test failed: ${it.message}" }
                             }
-                        }) { Text("Test Key") }
+                        }) { Text("Test Key", maxLines = 1) }
                         TextButton(onClick = {
                             runCatching {
                                 context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://subdl.com/panel/api")))
                             }
-                        }) { Text("Get Free") }
+                        }) { Text("Get Free", maxLines = 1) }
                     }
                     keyStatus?.let { status ->
                         Text(status, style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary))
@@ -598,7 +658,10 @@ fun SettingsScreen(
                         else "No crashes recorded — everything is clean.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         OutlinedButton(
                             onClick = {
                                 lastCrashText = CrashLogger.readLastCrash(context)
@@ -607,7 +670,7 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Rounded.BugReport, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("View Crash Log")
+                            Text("View Crash Log", maxLines = 1)
                         }
                         if (hasCrash) {
                             TextButton(
@@ -617,7 +680,7 @@ fun SettingsScreen(
                                     Toast.makeText(context, "Crash log cleared", Toast.LENGTH_SHORT).show()
                                 },
                             ) {
-                                Text("Clear")
+                                Text("Clear", maxLines = 1)
                             }
                         }
                     }
@@ -677,6 +740,35 @@ fun SettingsScreen(
             },
         )
     }
+    if (showClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = { Text("Clear Watch History?") },
+            text = {
+                Text(
+                    "All saved resume timestamps and Continue Watching entries will be cleared. Your video and music files will NOT be deleted.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearHistoryDialog = false
+                        scope.launch {
+                            app.videoRepository.clearAllWatchHistory()
+                            Toast.makeText(context, "Watch history cleared", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                ) {
+                    Text("Clear")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -685,22 +777,26 @@ private fun SettingsSection(title: String, content: @Composable () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(OledSurfaceContainer)
-            .border(0.5.dp, OledBorder, RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+        Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), softWrap = true)
         content()
     }
 }
 
 @Composable
 private fun SettingsSwitch(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium.copy(color = Color.White, fontSize = 14.sp))
-            Text(subtitle, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onBackground, fontSize = 13.5.sp), softWrap = true)
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp), softWrap = true)
         }
         Switch(checked = checked, onCheckedChange = onChange)
     }

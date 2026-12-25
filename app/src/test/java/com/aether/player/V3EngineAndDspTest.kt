@@ -153,10 +153,11 @@ class V3EngineAndDspTest {
             File(tempRoot, "Unrelated.srt").apply { writeText("nope") }
 
             val found = SubtitleDiscovery.discoverForVideo(video.absolutePath)
-            assertEquals(2, found.size)
+            assertTrue(found.size >= 3)
             assertEquals("Inception.2010.1080p.srt", found[0].displayName)
             assertEquals("Same Folder", found[0].sourceLabel)
             assertEquals("Subs/", found[1].sourceLabel)
+            assertEquals("Unrelated.srt", found[2].displayName)
         } finally {
             tempRoot.deleteRecursively()
         }

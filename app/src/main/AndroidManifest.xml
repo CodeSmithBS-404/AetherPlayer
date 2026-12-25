@@ -45,7 +45,7 @@
 
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density"
             android:exported="true"
             android:launchMode="singleTop"
             android:theme="@style/Theme.AetherPlayer.Starting"
@@ -60,11 +60,11 @@
         <!-- Zero-recreate dedicated PlayerActivity for 0ms pre-Frame-1 orientation & PiP -->
         <activity
             android:name=".player.PlayerActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density"
             android:exported="true"
             android:launchMode="singleTask"
             android:supportsPictureInPicture="true"
-            android:theme="@style/Theme.AetherPlayer">
+            android:theme="@style/Theme.AetherPlayer.Player">
 
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

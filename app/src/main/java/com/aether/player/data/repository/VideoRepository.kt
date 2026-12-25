@@ -126,6 +126,14 @@ class VideoRepository(
         val existing = videoDao.getPlaybackState(mediaKey) ?: VideoPlaybackStateEntity(mediaKey = mediaKey)
         videoDao.upsertPlaybackState(existing.copy(externalSubPath = path, lastPlayedMs = System.currentTimeMillis()))
     }
+
+    suspend fun clearAllWatchHistory() = withContext(Dispatchers.IO) {
+        videoDao.clearAllWatchHistory()
+    }
+
+    suspend fun removeFromWatchHistory(mediaKey: String) = withContext(Dispatchers.IO) {
+        videoDao.removeFromWatchHistory(mediaKey)
+    }
 }
 
 private fun VideoWithProgressRow.toDomain(): VideoItem {

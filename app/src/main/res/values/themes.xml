@@ -6,6 +6,13 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 
+    <style name="Theme.AetherPlayer.Player" parent="Theme.AetherPlayer">
+        <item name="android:windowBackground">@color/oled_black</item>
+        <item name="android:windowIsTranslucent">false</item>
+        <item name="android:windowDisablePreview">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+
     <style name="Theme.AetherPlayer.Starting" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/oled_black</item>
         <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>

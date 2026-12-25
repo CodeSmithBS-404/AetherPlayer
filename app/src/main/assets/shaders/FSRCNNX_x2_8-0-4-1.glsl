@@ -3,7 +3,6 @@
 //!HOOK LUMA
 //!BIND HOOKED
 //!DESC FSRCNNX x2 Cinema Detail Super-Res
-//!WHEN OUTPUT.w LUMA.w / 1.05 > OUTPUT.h LUMA.h / 1.05 > *
 
 vec4 hook() {
     float c  = HOOKED_texOff(vec2( 0.0,  0.0)).x;

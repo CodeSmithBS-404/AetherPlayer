@@ -1,42 +1,56 @@
 package com.aether.player.core.util
 
+import android.os.Environment
 import com.aether.player.core.model.DiscoveredSubtitle
 import java.io.File
 
 /**
- * Automatically discovers matching `.srt`, `.ass`, `.ssa`, and `.vtt` subtitle files
- * in the video's folder or inside `Subtitles/` / `Subs/` subfolders.
+ * Automatically discovers `.srt`, `.ass`, `.ssa`, `.vtt`, and `.sub` subtitle files
+ * across the video's folder, parent folder, `Subs/`, `Subtitles/`, and `Download/`,
+ * ranking filename matches first.
  */
 object SubtitleDiscovery {
 
-    private val subExtensions = setOf("srt", "ass", "ssa", "vtt")
+    val supportedExtensions = setOf("srt", "ass", "ssa", "vtt", "sub")
     private val subDirs = listOf("Subtitles", "Subs", "subtitles", "subs")
 
-    fun discoverForVideo(videoFilePath: String): List<DiscoveredSubtitle> {
-        if (videoFilePath.isBlank()) return emptyList()
-        val videoFile = File(videoFilePath)
-        val parent = videoFile.parentFile ?: return emptyList()
-        if (!parent.isDirectory) return emptyList()
+    fun isSupportedSubtitleName(name: String): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return ext in supportedExtensions
+    }
 
-        val baseName = videoFile.nameWithoutExtension.lowercase()
-        val results = ArrayList<DiscoveredSubtitle>()
+    fun discoverForVideo(videoFilePath: String): List<DiscoveredSubtitle> {
+        val videoFile = if (videoFilePath.isNotBlank()) File(videoFilePath) else null
+        val parent = videoFile?.parentFile
+        val baseName = videoFile?.nameWithoutExtension?.lowercase().orEmpty()
+        val matchPrefix = if (baseName.length >= 6) baseName.take(baseName.length.coerceAtMost(18)) else baseName
+
+        val results = ArrayList<Pair<Int, DiscoveredSubtitle>>()
         val seen = HashSet<String>()
 
-        fun scanDir(dir: File, sourceLabel: String) {
+        fun rankFor(file: File, dirPriority: Int): Int {
+            val nameLower = file.nameWithoutExtension.lowercase()
+            return when {
+                baseName.isNotEmpty() && nameLower == baseName -> 0
+                baseName.isNotEmpty() && (nameLower.startsWith("$baseName.") || nameLower.startsWith("${baseName}_") || nameLower.startsWith("$baseName-")) -> 1
+                matchPrefix.length >= 5 && nameLower.contains(matchPrefix) -> 2
+                else -> 3 + dirPriority
+            }
+        }
+
+        fun scanDir(dir: File?, sourceLabel: String, dirPriority: Int, includeUnmatched: Boolean) {
+            if (dir == null || !dir.isDirectory) return
             val files = runCatching { dir.listFiles() }.getOrNull() ?: return
             for (f in files) {
                 if (!f.isFile || !f.canRead()) continue
                 val ext = f.extension.lowercase()
-                if (ext !in subExtensions) continue
-                val nameLower = f.nameWithoutExtension.lowercase()
-                val matches = nameLower == baseName ||
-                    nameLower.startsWith("$baseName.") ||
-                    nameLower.startsWith("${baseName}_") ||
-                    nameLower.startsWith("$baseName-") ||
-                    (baseName.length >= 6 && nameLower.contains(baseName.take(baseName.length.coerceAtMost(18))))
-                if (matches && seen.add(f.absolutePath)) {
+                if (ext !in supportedExtensions) continue
+                val rank = rankFor(f, dirPriority)
+                if (!includeUnmatched && rank >= 3) continue
+                val dedupKey = runCatching { f.canonicalPath.lowercase() }.getOrDefault(f.absolutePath.lowercase())
+                if (seen.add(dedupKey)) {
                     results.add(
-                        DiscoveredSubtitle(
+                        rank to DiscoveredSubtitle(
                             filePath = f.absolutePath,
                             displayName = f.name,
                             sourceLabel = sourceLabel,
@@ -46,17 +60,31 @@ object SubtitleDiscovery {
             }
         }
 
-        scanDir(parent, "Same Folder")
-        for (subName in subDirs) {
-            val subDir = File(parent, subName)
-            if (subDir.isDirectory) scanDir(subDir, "$subName/")
+        if (parent != null) {
+            scanDir(parent, "Same Folder", 0, includeUnmatched = true)
+            for (subName in subDirs) {
+                scanDir(File(parent, subName), "$subName/", 0, includeUnmatched = true)
+            }
+            val grandParent = parent.parentFile
+            if (grandParent != null && grandParent.isDirectory && grandParent.absolutePath != "/") {
+                scanDir(grandParent, "Parent Folder", 1, includeUnmatched = false)
+                for (subName in subDirs) {
+                    scanDir(File(grandParent, subName), "Parent/$subName/", 1, includeUnmatched = false)
+                }
+            }
         }
 
-        // Exact matches first, then sorted alphabetically
-        return results.sortedWith(
-            compareByDescending<DiscoveredSubtitle> {
-                it.displayName.substringBeforeLast('.').equals(baseName, ignoreCase = true)
-            }.thenBy { it.displayName.lowercase() },
-        )
+        runCatching {
+            val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            scanDir(downloads, "Download/", 2, includeUnmatched = true)
+            for (subName in subDirs) {
+                scanDir(File(downloads, subName), "Download/$subName/", 2, includeUnmatched = true)
+            }
+        }
+
+        return results
+            .sortedWith(compareBy<Pair<Int, DiscoveredSubtitle>> { it.first }.thenBy { it.second.displayName.lowercase() })
+            .take(60)
+            .map { it.second }
     }
 }

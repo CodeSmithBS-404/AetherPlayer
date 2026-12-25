@@ -37,6 +37,27 @@ interface BookmarkDao {
     suspend fun deleteById(id: Long)
 }
 
+@Dao
+interface FolderSortDao {
+    @Query("SELECT * FROM folder_sort_overrides")
+    fun observeAll(): Flow<List<FolderSortOverrideEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(override: FolderSortOverrideEntity)
+
+    @Query("DELETE FROM folder_sort_overrides WHERE folder_key = :folderKey")
+    suspend fun delete(folderKey: String)
+}
+
+@Dao
+interface UpscaleCacheDao {
+    @Query("SELECT * FROM video_upscale_cache WHERE media_key = :mediaKey LIMIT 1")
+    suspend fun get(mediaKey: String): VideoUpscaleCacheEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: VideoUpscaleCacheEntity)
+}
+
 @Database(
     entities = [
         VideoEntity::class,
@@ -44,14 +65,18 @@ interface BookmarkDao {
         VideoPlaybackStateEntity::class,
         VaultItemEntity::class,
         BookmarkEntity::class,
+        FolderSortOverrideEntity::class,
+        VideoUpscaleCacheEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class AetherDatabase : RoomDatabase() {
     abstract fun videoDao(): VideoDao
     abstract fun vaultDao(): VaultDao
     abstract fun bookmarkDao(): BookmarkDao
+    abstract fun folderSortDao(): FolderSortDao
+    abstract fun upscaleCacheDao(): UpscaleCacheDao
 
     companion object {
         private const val DB_NAME = "aether_player.db"

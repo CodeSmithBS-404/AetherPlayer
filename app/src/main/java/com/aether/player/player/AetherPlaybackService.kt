@@ -60,7 +60,16 @@ class AetherPlaybackService : MediaSessionService() {
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         val engine = PlayerSessionHolder.getEngineOrNull() ?: return@OnAudioFocusChangeListener
         when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                serviceScope.launch { engine.setPaused(true) }
+                PlayerSessionHolder.updatePlaying(false)
+                releaseWakeLock()
+                abandonAudioFocus()
+                updateNotificationIfForeground()
+                playerBridge?.invalidate()
+                scheduleIdleShutdown()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 serviceScope.launch { engine.setPaused(true) }
                 PlayerSessionHolder.updatePlaying(false)
                 releaseWakeLock()
@@ -81,6 +90,7 @@ class AetherPlaybackService : MediaSessionService() {
                         PlayerSessionHolder.getEngineOrNull()?.setPaused(true)
                         PlayerSessionHolder.updatePlaying(false)
                         releaseWakeLock()
+                        abandonAudioFocus()
                         updateNotificationIfForeground()
                         playerBridge?.invalidate()
                         scheduleIdleShutdown()
@@ -150,11 +160,13 @@ class AetherPlaybackService : MediaSessionService() {
                     return START_NOT_STICKY
                 }
                 PlayerSessionHolder.setBackgroundMode(true)
+                // Release engine's direct AudioFocus before service acquires its own so Android never fires self-inflicted AUDIOFOCUS_LOSS!
+                PlayerSessionHolder.getEngineOrNull()?.abandonDirectAudioFocus()
+                // CRITICAL: Always promote to foreground immediately for Android 14–17 compliance!
+                promoteToForeground()
                 if (!PlayerSessionHolder.isAudioOnly.value) {
                     PlayerSessionHolder.getEngineOrNull()?.enterZeroVideoMode()
                 }
-                // CRITICAL: Always promote to foreground immediately for Android 14–17 compliance!
-                promoteToForeground()
                 if (PlayerSessionHolder.isPlaying.value) {
                     requestAudioFocus()
                     acquireWakeLock()
@@ -191,6 +203,7 @@ class AetherPlaybackService : MediaSessionService() {
             ACTION_PAUSE_DETACH -> {
                 idleStopJob?.cancel()
                 releaseWakeLock()
+                abandonAudioFocus()
                 if (isForegroundPosted) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     isForegroundPosted = false
@@ -339,6 +352,7 @@ class AetherPlaybackService : MediaSessionService() {
 
     private fun requestAudioFocus() {
         val manager = audioManager ?: return
+        abandonAudioFocus()
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(

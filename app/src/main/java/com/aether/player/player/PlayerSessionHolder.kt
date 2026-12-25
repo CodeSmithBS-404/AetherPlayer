@@ -18,7 +18,17 @@ object PlayerSessionHolder {
     val backgroundController = BackgroundPlayController()
 
     @Volatile
+    var loadedMediaKey: String = ""
+
+    @Volatile
+    var isSessionActive: Boolean = false
+
+    @Volatile
     var wasPlayingBeforeScreenOff: Boolean = false
+
+    var wasPlayingBeforeStop: Boolean
+        get() = wasPlayingBeforeScreenOff
+        set(value) { wasPlayingBeforeScreenOff = value }
 
     @Volatile
     var lastKnownPositionSec: Double = 0.0
@@ -55,6 +65,27 @@ object PlayerSessionHolder {
 
     fun getEngineOrNull(): MpvPlayerEngine? = engineInstance
 
+    fun buildLoadedKey(uri: String, mediaId: String): String =
+        if (mediaId.isNotBlank()) "${uri}|${mediaId}" else uri
+
+    /**
+     * Returns true when the exact same media session is already loaded and active inside `libmpv`,
+     * preventing reload/reset to 0:00 on screen unlock or Compose recomposition.
+     */
+    fun isSameMediaLoaded(uri: String, mediaId: String = ""): Boolean {
+        val eng = engineInstance ?: return false
+        if (!eng.isReady || !isSessionActive) return false
+        val composite = buildLoadedKey(uri, mediaId)
+        return (loadedMediaKey.isNotBlank() && loadedMediaKey == composite) ||
+            (mediaId.isNotBlank() && _activeMediaKey.value == mediaId) ||
+            (uri.isNotBlank() && _activeUri.value == uri)
+    }
+
+    fun markMediaLoaded(uri: String, mediaId: String) {
+        loadedMediaKey = buildLoadedKey(uri, mediaId)
+        isSessionActive = true
+    }
+
     fun updateMetadata(
         mediaKey: String,
         title: String,
@@ -69,6 +100,8 @@ object PlayerSessionHolder {
         _activeUri.value = uri
         _isActiveVault.value = isVault
         _activeThumbUri.value = if (isVault) "" else thumbUri
+        loadedMediaKey = buildLoadedKey(uri, mediaKey)
+        isSessionActive = true
     }
 
     fun updateAudioOnly(audioOnly: Boolean) { _isAudioOnly.value = audioOnly }
@@ -79,6 +112,8 @@ object PlayerSessionHolder {
         synchronized(this) {
             engineInstance?.close()
             engineInstance = null
+            loadedMediaKey = ""
+            isSessionActive = false
             wasPlayingBeforeScreenOff = false
             lastKnownPositionSec = 0.0
             _isPlaying.value = false

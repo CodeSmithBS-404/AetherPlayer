@@ -39,7 +39,22 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val settings by prefs.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
-            AetherTheme(accent = settings.oledAccent) {
+            val isLight = com.aether.player.ui.theme.isEffectiveLightTheme(settings.themeMode)
+            androidx.compose.runtime.LaunchedEffect(isLight) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isLight) {
+                        SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isLight) {
+                        SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    },
+                )
+            }
+            AetherTheme(accent = settings.oledAccent, themeMode = settings.themeMode) {
                 AetherNavHost(
                     externalRequest = externalRequest,
                     onExternalRequestConsumed = { externalRequest = null },

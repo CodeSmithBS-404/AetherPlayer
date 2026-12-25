@@ -30,6 +30,18 @@ class V2FeaturesTest {
             "Oppenheimer",
             TitleCleaner.cleanTitle("[Group] Oppenheimer 1080p 10bit x265 FLAC.mkv"),
         )
+        assertEquals(
+            "Inception (2010)",
+            TitleCleaner.cleanTitle("Inception (2010) (2010).mkv"),
+        )
+        assertEquals(
+            "The Martian (2015)",
+            TitleCleaner.cleanTitle("The.Martian.2015.(2015).1080p.BluRay.mkv"),
+        )
+        assertEquals(
+            "Interstellar (2014)",
+            TitleCleaner.cleanTitle("Interstellar (2014)"),
+        )
     }
 
     @Test

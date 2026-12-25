@@ -130,3 +130,35 @@ data class BookmarkEntity(
     @ColumnInfo(name = "created_at_ms")
     val createdAtMs: Long,
 )
+
+/**
+ * Independent persistent local sort override per folder so sorting inside one folder
+ * never mutates the Global Sort setting.
+ */
+@Entity(tableName = "folder_sort_overrides")
+data class FolderSortOverrideEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "folder_key")
+    val folderKey: String,
+    @ColumnInfo(name = "sort_field")
+    val sortField: String,
+    @ColumnInfo(name = "ascending")
+    val ascending: Boolean,
+)
+
+/**
+ * Cached AI upscale resolution profile per video so reopening a video restores
+ * its exact proven preset on Frame 1 without recomputing.
+ */
+@Entity(tableName = "video_upscale_cache")
+data class VideoUpscaleCacheEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "media_key")
+    val mediaKey: String,
+    @ColumnInfo(name = "preset")
+    val preset: String,
+    @ColumnInfo(name = "sharpness")
+    val sharpness: Float,
+    @ColumnInfo(name = "last_verified_fps")
+    val lastVerifiedFps: Double,
+)

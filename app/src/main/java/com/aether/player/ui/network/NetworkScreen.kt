@@ -1,5 +1,6 @@
 package com.aether.player.ui.network
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -38,7 +40,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,6 +73,7 @@ import java.util.UUID
 @Composable
 fun NetworkScreen(
     onPlayStream: (uri: String, title: String?) -> Unit,
+    onBack: () -> Unit = {},
 ) {
     val app = LocalContext.current.applicationContext as AetherApplication
     val prefs = app.userPreferences
@@ -102,10 +107,23 @@ fun NetworkScreen(
         }
     }
 
+    BackHandler(enabled = browsingServer != null) {
+        if (browseStack.size > 1) {
+            val parent = browseStack[browseStack.lastIndex - 1]
+            browseStack = browseStack.dropLast(1)
+            browsingServer?.let { loadDirectory(it, parent, push = false) }
+        } else {
+            browsingServer = null
+            browseStack = emptyList()
+            entries = emptyList()
+            errorMsg = null
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(OledBlack)
+            .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 16.dp),
     ) {
         // Header
@@ -115,9 +133,9 @@ fun NetworkScreen(
                 .padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (browsingServer != null) {
-                IconButton(
-                    onClick = {
+            IconButton(
+                onClick = {
+                    if (browsingServer != null) {
                         if (browseStack.size > 1) {
                             val parent = browseStack[browseStack.lastIndex - 1]
                             browseStack = browseStack.dropLast(1)
@@ -128,10 +146,12 @@ fun NetworkScreen(
                             entries = emptyList()
                             errorMsg = null
                         }
-                    },
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
-                }
+                    } else {
+                        onBack()
+                    }
+                },
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onBackground)
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -217,11 +237,14 @@ fun NetworkScreen(
                     )
                 }
             } else {
+                val serverListState = rememberLazyListState()
                 LazyColumn(
+                    state = serverListState,
+                    reverseLayout = false,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp),
+                    contentPadding = PaddingValues(bottom = 10.dp),
                 ) {
-                    items(settings.networkServers, key = { it.id }) { server ->
+                    items(settings.networkServers, key = { it.id }, contentType = { "network_server" }) { server ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -282,11 +305,16 @@ fun NetworkScreen(
                     Text("No video files in this folder.", style = MaterialTheme.typography.bodyMedium)
                 }
             } else {
+                val dirKey = "${browsingServer?.id}:${browseStack.lastOrNull().orEmpty()}"
+                val browserListState = key(dirKey) { rememberLazyListState() }
+                LaunchedEffect(dirKey) { browserListState.scrollToItem(0) }
                 LazyColumn(
+                    state = browserListState,
+                    reverseLayout = false,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp),
+                    contentPadding = PaddingValues(bottom = 10.dp),
                 ) {
-                    items(entries, key = { it.uri }) { entry ->
+                    items(entries, key = { it.uri }, contentType = { "network_entry" }) { entry ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -313,7 +341,8 @@ fun NetworkScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(entry.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (!entry.isDirectory && entry.sizeBytes > 0L) {
-                                    Text(Formatters.formatFileSize(entry.sizeBytes), style = MaterialTheme.typography.bodyMedium)
+                                    val sizeLabel = remember(entry.sizeBytes) { Formatters.formatFileSize(entry.sizeBytes) }
+                                    Text(sizeLabel, style = MaterialTheme.typography.bodyMedium)
                                 }
                             }
                         }

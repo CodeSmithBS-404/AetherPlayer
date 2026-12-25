@@ -145,7 +145,7 @@ fun AudioMiniPlayerBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 2.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(Color(0xF0151A26))
             .border(0.5.dp, OledBorder, RoundedCornerShape(18.dp))

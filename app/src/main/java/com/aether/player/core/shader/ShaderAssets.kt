@@ -33,12 +33,10 @@ object ShaderAssets {
         val outDir = File(context.filesDir, "shaders").apply { mkdirs() }
         for (fileName in bundledFiles) {
             val dest = File(outDir, fileName)
-            if (dest.exists() && dest.length() > 0L) continue
             runCatching {
-                context.assets.open("$ASSET_DIR/$fileName").use { input ->
-                    FileOutputStream(dest).use { output ->
-                        input.copyTo(output)
-                    }
+                val assetBytes = context.assets.open("$ASSET_DIR/$fileName").use { it.readBytes() }
+                if (!dest.isFile || dest.length() != assetBytes.size.toLong()) {
+                    FileOutputStream(dest).use { output -> output.write(assetBytes) }
                 }
             }
         }
