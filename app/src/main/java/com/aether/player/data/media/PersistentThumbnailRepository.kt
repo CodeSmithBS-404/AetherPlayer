@@ -164,6 +164,13 @@ class PersistentThumbnailRepository(context: Context) {
 
     fun mediaIdFor(contentUri: String): String = extractMediaId(contentUri)
 
+    /** Stable Coil memory/disk cache key for a video thumbnail file. */
+    fun cacheKeyFor(contentUri: String?, dateModifiedSec: Long): String =
+        if (contentUri.isNullOrBlank()) "" else "thumb_${extractMediaId(contentUri)}_${dateModifiedSec}"
+
+    /** Stable Coil memory/disk cache key for an album art thumbnail file. */
+    fun albumCacheKey(albumId: Long): String = "album_$albumId"
+
     /** Returns existing cached video thumbnail [File] via O(1) memory index (zero main-thread disk I/O), or `null` if queued. */
     fun getCachedVideoThumbnail(
         contentUri: String,

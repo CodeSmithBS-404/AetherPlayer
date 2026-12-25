@@ -9,6 +9,8 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
@@ -70,9 +72,13 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     private val isDestroyedFlag = AtomicBoolean(false)
 
     private var mpv: MPVLib? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingResizeRunnable: Runnable? = null
     private var surfaceAttached = false
     private var lastSurfaceWidth: Int = 0
     private var lastSurfaceHeight: Int = 0
+    private var pendingResizeWidth: Int = 0
+    private var pendingResizeHeight: Int = 0
     private var activeMediaUri: String? = null
     private var activeSourceKey: String? = null
     private var pendingSurface: Surface? = null
@@ -81,8 +87,10 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     private var pendingLoadUri: String? = null
     private var pendingLoadSourceKey: String? = null
     private var pendingStartSec: Double = 0.0
+    private var pendingLoadRequireSurface: Boolean = false
     private var zeroVideoModeActive = false
     private var savedVideoTrackId: Int? = null
+    private val lastAppliedProps = HashMap<String, String>(24)
     @Volatile private var cachedSelectedAudioTrackId: Int? = null
     @Volatile private var cachedSelectedSubTrackId: Int? = null
 
@@ -138,6 +146,72 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
             if (!isInitializedFlag.get() || isDestroyedFlag.get()) null else mpv
         } ?: return null
         return runCatching { block(instance) }.getOrNull()
+    }
+
+    // --- Guarded property helpers (caller must hold lifecycleLock) ---
+    private fun setStringIfChanged(instance: MPVLib, key: String, value: String): Boolean {
+        if (lastAppliedProps[key] == value) return false
+        lastAppliedProps[key] = value
+        instance.setPropertyString(key, value)
+        return true
+    }
+
+    private fun setBoolIfChanged(instance: MPVLib, key: String, value: Boolean): Boolean {
+        val encoded = if (value) "yes" else "no"
+        if (lastAppliedProps[key] == encoded) return false
+        lastAppliedProps[key] = encoded
+        instance.setPropertyBoolean(key, value)
+        return true
+    }
+
+    private fun setIntIfChanged(instance: MPVLib, key: String, value: Int): Boolean {
+        val encoded = value.toString()
+        if (lastAppliedProps[key] == encoded) return false
+        lastAppliedProps[key] = encoded
+        instance.setPropertyInt(key, value)
+        return true
+    }
+
+    private suspend fun setAsyncStringIfChanged(instance: MPVLib, key: String, value: String) {
+        val shouldSend = synchronized(lifecycleLock) {
+            if (lastAppliedProps[key] == value) false
+            else { lastAppliedProps[key] = value; true }
+        }
+        if (shouldSend) instance.setPropertyAsync(key, MpvNode.of(value))
+    }
+
+    private suspend fun setAsyncBoolIfChanged(instance: MPVLib, key: String, value: Boolean) {
+        val encoded = if (value) "yes" else "no"
+        val shouldSend = synchronized(lifecycleLock) {
+            if (lastAppliedProps[key] == encoded) false
+            else { lastAppliedProps[key] = encoded; true }
+        }
+        if (shouldSend) instance.setPropertyAsync(key, MpvNode.of(value))
+    }
+
+    private suspend fun setAsyncDoubleIfChanged(instance: MPVLib, key: String, value: Double) {
+        val encoded = value.toString()
+        val shouldSend = synchronized(lifecycleLock) {
+            if (lastAppliedProps[key] == encoded) false
+            else { lastAppliedProps[key] = encoded; true }
+        }
+        if (shouldSend) instance.setPropertyAsync(key, MpvNode.of(value))
+    }
+
+    private suspend fun setAsyncLongIfChanged(instance: MPVLib, key: String, value: Long) {
+        val encoded = value.toString()
+        val shouldSend = synchronized(lifecycleLock) {
+            if (lastAppliedProps[key] == encoded) false
+            else { lastAppliedProps[key] = encoded; true }
+        }
+        if (shouldSend) instance.setPropertyAsync(key, MpvNode.of(value))
+    }
+
+    private fun cancelPendingResizeLocked() {
+        pendingResizeRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingResizeRunnable = null
+        pendingResizeWidth = 0
+        pendingResizeHeight = 0
     }
 
     /** Releases the engine's direct AudioFocusRequest cleanly (e.g., before handing off to AetherPlaybackService). */
@@ -278,11 +352,40 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         mpv = instance
         isInitializedFlag.set(true)
 
+        // Seed guarded property cache so unchanged defaults never trigger redundant video-reconfig bursts
+        lastAppliedProps.clear()
+        lastAppliedProps["vo"] = "gpu"
+        lastAppliedProps["gpu-api"] = "opengl"
+        lastAppliedProps["hwdec"] = "mediacodec-copy,auto-safe"
+        lastAppliedProps["scale"] = "spline36"
+        lastAppliedProps["dscale"] = "mitchell"
+        lastAppliedProps["cscale"] = "spline36"
+        lastAppliedProps["deband"] = if (settings.debandEnabled) "yes" else "no"
+        lastAppliedProps["glsl-shaders"] = ""
+        lastAppliedProps["keepaspect"] = "yes"
+        lastAppliedProps["panscan"] = "0.0"
+        lastAppliedProps["video-aspect-override"] = "no"
+        lastAppliedProps["mute"] = "no"
+        lastAppliedProps["vid"] = "auto"
+        lastAppliedProps["sub-font"] = settings.subFontName
+        lastAppliedProps["sub-ass-override"] = if (settings.subAssOverride) "force" else "no"
+        lastAppliedProps["sub-ass-style-overrides"] = if (settings.subAssOverride) "FontName=${settings.subFontName}" else ""
+        lastAppliedProps["sub-font-size"] = settings.subFontSize.toString()
+        lastAppliedProps["sub-border-size"] = settings.subBorderSize.toString()
+        lastAppliedProps["sub-pos"] = settings.subPos.toString()
+        lastAppliedProps["sub-codepage"] = settings.subCharset
+        lastAppliedProps["sub-color"] = "#FFFFFFFF"
+        lastAppliedProps["sub-back-color"] = "#00000000"
+        lastAppliedProps["sub-margin-y"] = "24"
+
         // Apply shaders ONLY when user explicitly opted in
         if (settings.customShaderEnabled && !settings.customShaderPath.isNullOrBlank()) {
             val file = File(settings.customShaderPath)
             if (file.isFile) {
-                runCatching { instance.command(arrayOf("change-list", "glsl-shaders", "set", file.absolutePath)) }
+                runCatching {
+                    instance.command(arrayOf("change-list", "glsl-shaders", "set", file.absolutePath))
+                    lastAppliedProps["glsl-shaders"] = file.absolutePath
+                }
             }
         } else if (settings.upscalePreset != UpscalePreset.OFF) {
             val effective = if (settings.upscalePreset == UpscalePreset.AI_AUTO) UpscalePreset.AI_BALANCED_HD else settings.upscalePreset
@@ -296,14 +399,15 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     }
 
     /** Clears any video track suppression (`vid=auto`) when switching from background video to another video or music. */
-    fun resetVideoTrackAuto() {
-        synchronized(lifecycleLock) {
-            zeroVideoModeActive = false
-            savedVideoTrackId = null
-        }
-        withLiveEngine {
-            it.setPropertyString("vid", "auto")
-            it.setPropertyString("mute", "no")
+    fun resetVideoTrackAuto() = synchronized(lifecycleLock) {
+        zeroVideoModeActive = false
+        savedVideoTrackId = null
+        val instance = if (isInitializedFlag.get() && !isDestroyedFlag.get()) mpv else null
+        if (instance != null) {
+            runCatching {
+                setStringIfChanged(instance, "vid", "auto")
+                setStringIfChanged(instance, "mute", "no")
+            }
         }
     }
 
@@ -313,9 +417,12 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         activeRenderProfile = "gpu_copy_fallback"
         currentQualityMode = VideoQualityMode.BATTERY_SAVER
         runCatching {
-            instance.setPropertyString("hwdec", "mediacodec-copy")
-            if (surfaceAttached) instance.setPropertyString("vo", "gpu")
-            instance.command(arrayOf("change-list", "glsl-shaders", "clr", ""))
+            setStringIfChanged(instance, "hwdec", "mediacodec-copy")
+            if (surfaceAttached) setStringIfChanged(instance, "vo", "gpu")
+            if (lastAppliedProps["glsl-shaders"] != "") {
+                instance.command(arrayOf("change-list", "glsl-shaders", "clr", ""))
+                lastAppliedProps["glsl-shaders"] = ""
+            }
         }
     }
 
@@ -336,10 +443,10 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         }
         stallRecoveryStep++
         runCatching {
-            instance.setPropertyString("hwdec", target)
+            setStringIfChanged(instance, "hwdec", target)
             if (surfaceAttached) {
-                instance.setPropertyString("vo", "gpu")
-                instance.setPropertyString("gpu-api", "opengl")
+                setStringIfChanged(instance, "vo", "gpu")
+                setStringIfChanged(instance, "gpu-api", "opengl")
             }
             instance.command(arrayOf("seek", "0", "relative+keyframes"))
         }
@@ -353,9 +460,9 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         if (instance == null) return@synchronized
         if (bypass) {
             runCatching {
-                instance.setPropertyString("glsl-shaders", "")
-                instance.setPropertyString("scale", "bilinear")
-                instance.setPropertyString("cscale", "bilinear")
+                setStringIfChanged(instance, "glsl-shaders", "")
+                setStringIfChanged(instance, "scale", "bilinear")
+                setStringIfChanged(instance, "cscale", "bilinear")
             }
         } else {
             applyUpscalePresetSync(instance, lastAppliedEffectivePreset)
@@ -368,48 +475,50 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         if (shaderBypassForCompare) return
 
         runCatching {
+            var changed = false
             // Keep vo=gpu (OpenGL ES 3.0) so GLSL hooks execute consistently on all Android GPUs
             if (surfaceAttached) {
-                instance.setPropertyString("vo", "gpu")
-                instance.setPropertyString("gpu-api", "opengl")
+                changed = setStringIfChanged(instance, "vo", "gpu") || changed
+                changed = setStringIfChanged(instance, "gpu-api", "opengl") || changed
             }
             when (resolved) {
                 UpscalePreset.OFF -> {
                     currentQualityMode = VideoQualityMode.BATTERY_SAVER
-                    instance.setPropertyBoolean("deband", false)
-                    instance.setPropertyString("glsl-shaders", "")
+                    changed = setBoolIfChanged(instance, "deband", false) || changed
+                    changed = setStringIfChanged(instance, "glsl-shaders", "") || changed
                 }
                 UpscalePreset.AI_BALANCED_HD -> {
                     currentQualityMode = VideoQualityMode.QUALITY
-                    instance.setPropertyString("scale", "spline36")
-                    instance.setPropertyString("dscale", "mitchell")
-                    instance.setPropertyString("cscale", "spline36")
-                    instance.setPropertyBoolean("deband", true)
+                    changed = setStringIfChanged(instance, "scale", "spline36") || changed
+                    changed = setStringIfChanged(instance, "dscale", "mitchell") || changed
+                    changed = setStringIfChanged(instance, "cscale", "spline36") || changed
+                    changed = setBoolIfChanged(instance, "deband", true) || changed
                     val chain = ShaderAssets.chainFor(appContext, ShaderAssets.CAS)
-                    instance.setPropertyString("glsl-shaders", chain)
+                    changed = setStringIfChanged(instance, "glsl-shaders", chain) || changed
                 }
                 UpscalePreset.AI_CINEMA -> {
                     currentQualityMode = VideoQualityMode.QUALITY
-                    instance.setPropertyString("scale", "spline36")
-                    instance.setPropertyString("dscale", "mitchell")
-                    instance.setPropertyString("cscale", "spline36")
-                    instance.setPropertyBoolean("deband", true)
+                    changed = setStringIfChanged(instance, "scale", "spline36") || changed
+                    changed = setStringIfChanged(instance, "dscale", "mitchell") || changed
+                    changed = setStringIfChanged(instance, "cscale", "spline36") || changed
+                    changed = setBoolIfChanged(instance, "deband", true) || changed
                     val chain = ShaderAssets.chainFor(appContext, ShaderAssets.FSR, ShaderAssets.CAS, ShaderAssets.KRIG_BILATERAL)
-                    instance.setPropertyString("glsl-shaders", chain)
+                    changed = setStringIfChanged(instance, "glsl-shaders", chain) || changed
                 }
                 UpscalePreset.AI_ANIME -> {
                     currentQualityMode = VideoQualityMode.QUALITY
-                    instance.setPropertyString("scale", "spline36")
-                    instance.setPropertyString("dscale", "mitchell")
-                    instance.setPropertyString("cscale", "spline36")
-                    instance.setPropertyBoolean("deband", true)
+                    changed = setStringIfChanged(instance, "scale", "spline36") || changed
+                    changed = setStringIfChanged(instance, "dscale", "mitchell") || changed
+                    changed = setStringIfChanged(instance, "cscale", "spline36") || changed
+                    changed = setBoolIfChanged(instance, "deband", true) || changed
                     val chain = ShaderAssets.chainFor(appContext, ShaderAssets.ANIME_RESTORE, ShaderAssets.ANIME_UPSCALE)
-                    instance.setPropertyString("glsl-shaders", chain)
+                    changed = setStringIfChanged(instance, "glsl-shaders", chain) || changed
                 }
                 UpscalePreset.AI_AUTO -> Unit
             }
-            val activeShaders = instance.getPropertyString("glsl-shaders").orEmpty()
-            Log.i("AetherUpscale", "Applied preset=$resolved vo=${instance.getPropertyString("vo")} glsl-shaders='$activeShaders'")
+            if (changed) {
+                Log.i("AetherUpscale", "Applied preset=$resolved vo=${lastAppliedProps["vo"]} glsl-shaders='${lastAppliedProps["glsl-shaders"].orEmpty()}'")
+            }
         }.onFailure { err ->
             Log.e("AetherUpscale", "Failed applying upscale preset $resolved", err)
         }
@@ -468,50 +577,45 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     private fun attachSurfaceInternal(instance: MPVLib, surface: Surface, width: Int, height: Int) {
         if (!surface.isValid || isDestroyedFlag.get()) return
         runCatching {
+            cancelPendingResizeLocked()
             val wasDetached = !surfaceAttached
             if (wasDetached) {
                 instance.attachSurface(surface)
                 surfaceAttached = true
-                instance.setPropertyString("vo", "gpu")
-                instance.setPropertyString("gpu-api", "opengl")
             }
+            // Set initial surface size BEFORE restoring vo=gpu to prevent an extra video-reconfig burst
             if (width > 0 && height > 0 && (width != lastSurfaceWidth || height != lastSurfaceHeight)) {
                 lastSurfaceWidth = width
                 lastSurfaceHeight = height
-                instance.setPropertyString("android-surface-size", "${width}x${height}")
+                setStringIfChanged(instance, "android-surface-size", "${width}x${height}")
+            }
+            if (wasDetached) {
+                setStringIfChanged(instance, "vo", "gpu")
+                setStringIfChanged(instance, "gpu-api", "opengl")
             }
 
             if (zeroVideoModeActive) {
                 val restoreVid = savedVideoTrackId ?: 1
                 zeroVideoModeActive = false
                 savedVideoTrackId = null
-                runCatching { instance.setPropertyString("vid", restoreVid.toString()) }
-                runCatching { instance.setPropertyString("video-sync", "audio") }
-                runCatching { instance.command(arrayOf("seek", "0", "relative+exact")) }
+                runCatching { setStringIfChanged(instance, "vid", restoreVid.toString()) }
+                runCatching { setStringIfChanged(instance, "video-sync", "audio") }
             }
 
             val pending = pendingLoadUri
             val pendingKey = pendingLoadSourceKey
+            val pendingReqSurface = pendingLoadRequireSurface
             if (pending != null) {
                 val start = pendingStartSec
                 pendingLoadUri = null
                 pendingLoadSourceKey = null
                 pendingStartSec = 0.0
+                pendingLoadRequireSurface = false
                 if (pendingKey.isNullOrBlank() || pendingKey != activeSourceKey) {
-                    loadImmediate(pending, pendingKey ?: pending, start)
-                } else if (wasDetached && !activeSourceKey.isNullOrBlank()) {
-                    val isPaused = runCatching { instance.getPropertyBoolean("pause") }.getOrNull() ?: true
-                    if (isPaused) {
-                        runCatching { instance.command(arrayOf("seek", "0", "relative+exact")) }
-                    }
-                }
-            } else if (wasDetached && !activeSourceKey.isNullOrBlank()) {
-                // Re-attached after screen lock / background: redraw only when paused so playing audio/video never stutters or reconfigs
-                val isPaused = runCatching { instance.getPropertyBoolean("pause") }.getOrNull() ?: true
-                if (isPaused) {
-                    runCatching { instance.command(arrayOf("seek", "0", "relative+exact")) }
+                    loadImmediate(pending, pendingKey ?: pending, start, requireSurface = pendingReqSurface)
                 }
             }
+            // On screen lock/unlock, keep playback state cleanly without triggering a redundant seek/playback-restart
         }
     }
 
@@ -520,36 +624,63 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         pendingSurfaceWidth = width
         pendingSurfaceHeight = height
         if (!isInitializedFlag.get() || isDestroyedFlag.get() || !surfaceAttached) return@synchronized
-        if (width == lastSurfaceWidth && height == lastSurfaceHeight) return@synchronized
-        val instance = mpv ?: return@synchronized
-        lastSurfaceWidth = width
-        lastSurfaceHeight = height
-        runCatching { instance.setPropertyString("android-surface-size", "${width}x${height}") }
+        if (width == lastSurfaceWidth && height == lastSurfaceHeight) {
+            cancelPendingResizeLocked()
+            return@synchronized
+        }
+        if (width == pendingResizeWidth && height == pendingResizeHeight && pendingResizeRunnable != null) {
+            return@synchronized
+        }
+        cancelPendingResizeLocked()
+        pendingResizeWidth = width
+        pendingResizeHeight = height
+        val runnable = Runnable {
+            synchronized(lifecycleLock) {
+                val targetW = pendingResizeWidth
+                val targetH = pendingResizeHeight
+                pendingResizeRunnable = null
+                pendingResizeWidth = 0
+                pendingResizeHeight = 0
+                if (!isInitializedFlag.get() || isDestroyedFlag.get() || !surfaceAttached) return@synchronized
+                if (targetW <= 0 || targetH <= 0) return@synchronized
+                if (targetW == lastSurfaceWidth && targetH == lastSurfaceHeight) return@synchronized
+                val instance = mpv ?: return@synchronized
+                lastSurfaceWidth = targetW
+                lastSurfaceHeight = targetH
+                runCatching { setStringIfChanged(instance, "android-surface-size", "${targetW}x${targetH}") }
+            }
+        }
+        pendingResizeRunnable = runnable
+        mainHandler.postDelayed(runnable, SURFACE_SIZE_DEBOUNCE_MS)
     }
 
     fun detachSurface() = synchronized(lifecycleLock) {
+        cancelPendingResizeLocked()
         pendingSurface = null
         if (!isInitializedFlag.get() || isDestroyedFlag.get() || !surfaceAttached) return@synchronized
         val instance = mpv ?: return@synchronized
         surfaceAttached = false
         lastSurfaceWidth = 0
         lastSurfaceHeight = 0
-        runCatching { instance.setPropertyString("vo", "null") }
+        lastAppliedProps.remove("android-surface-size")
+        runCatching { setStringIfChanged(instance, "vo", "null") }
         runCatching { instance.detachSurface() }
     }
 
     fun enterZeroVideoMode() = synchronized(lifecycleLock) {
+        cancelPendingResizeLocked()
         if (!isInitializedFlag.get() || isDestroyedFlag.get()) return@synchronized
         val instance = mpv ?: return@synchronized
         if (zeroVideoModeActive) return@synchronized
         savedVideoTrackId = parseTrackId(runCatching { instance.getPropertyString("vid") }.getOrNull()) ?: 1
         zeroVideoModeActive = true
-        runCatching { instance.setPropertyString("vid", "no") }
+        runCatching { setStringIfChanged(instance, "vid", "no") }
         surfaceAttached = false
         pendingSurface = null
         lastSurfaceWidth = 0
         lastSurfaceHeight = 0
-        runCatching { instance.setPropertyString("vo", "null") }
+        lastAppliedProps.remove("android-surface-size")
+        runCatching { setStringIfChanged(instance, "vo", "null") }
         runCatching { instance.detachSurface() }
     }
 
@@ -583,19 +714,27 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
                 pendingLoadUri = resolved
                 pendingLoadSourceKey = sourceUriOrPath
                 pendingStartSec = startSec
+                pendingLoadRequireSurface = requireSurface
                 return@synchronized
             }
-            loadImmediate(resolved, sourceUriOrPath, startSec)
+            loadImmediate(resolved, sourceUriOrPath, startSec, requireSurface = requireSurface)
         }
     }
 
-    private fun loadImmediate(targetUri: String, sourceKey: String, startSec: Double) {
+    private fun loadImmediate(targetUri: String, sourceKey: String, startSec: Double, requireSurface: Boolean = false) {
+        if (requireSurface && (!surfaceAttached || pendingSurface?.isValid != true)) {
+            pendingLoadUri = targetUri
+            pendingLoadSourceKey = sourceKey
+            pendingStartSec = startSec
+            pendingLoadRequireSurface = true
+            return
+        }
         val instance = mpv ?: return
         runCatching {
             activeMediaUri = targetUri
             activeSourceKey = sourceKey
-            instance.setPropertyString("mute", "no")
-            instance.setPropertyString("aid", "auto")
+            setStringIfChanged(instance, "mute", "no")
+            setStringIfChanged(instance, "aid", "auto")
             // Set start directly before loadfile so libmpv opens straight at saved timestamp on Frame 1
             if (startSec > 2.0) {
                 instance.setPropertyString("start", String.format(Locale.US, "+%.2f", startSec))
@@ -729,20 +868,20 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         subAssOverride: Boolean = true,
     ) {
         withLiveEngine { instance ->
-            instance.setPropertyAsync("sub-font", MpvNode.of(subFontName))
+            setAsyncStringIfChanged(instance, "sub-font", subFontName)
             if (subAssOverride) {
-                instance.setPropertyAsync("sub-ass-override", MpvNode.of("force"))
-                instance.setPropertyAsync("sub-ass-style-overrides", MpvNode.of("FontName=$subFontName"))
+                setAsyncStringIfChanged(instance, "sub-ass-override", "force")
+                setAsyncStringIfChanged(instance, "sub-ass-style-overrides", "FontName=$subFontName")
             } else {
-                instance.setPropertyAsync("sub-ass-override", MpvNode.of("no"))
-                instance.setPropertyAsync("sub-ass-style-overrides", MpvNode.of(""))
+                setAsyncStringIfChanged(instance, "sub-ass-override", "no")
+                setAsyncStringIfChanged(instance, "sub-ass-style-overrides", "")
             }
-            instance.setPropertyAsync("sub-font-size", MpvNode.of(fontSize.coerceIn(20, 96).toLong()))
-            instance.setPropertyAsync("sub-border-size", MpvNode.of(borderSize.coerceIn(0f, 8f).toDouble()))
-            instance.setPropertyAsync("sub-pos", MpvNode.of(pos.coerceIn(30, 100).toLong()))
-            instance.setPropertyAsync("sub-codepage", MpvNode.of(charset))
-            instance.setPropertyAsync("sub-color", MpvNode.of(colorHex))
-            instance.setPropertyAsync("sub-back-color", MpvNode.of(if (backgroundEnabled) "#AA000000" else "#00000000"))
+            setAsyncLongIfChanged(instance, "sub-font-size", fontSize.coerceIn(20, 96).toLong())
+            setAsyncDoubleIfChanged(instance, "sub-border-size", borderSize.coerceIn(0f, 8f).toDouble())
+            setAsyncLongIfChanged(instance, "sub-pos", pos.coerceIn(30, 100).toLong())
+            setAsyncStringIfChanged(instance, "sub-codepage", charset)
+            setAsyncStringIfChanged(instance, "sub-color", colorHex)
+            setAsyncStringIfChanged(instance, "sub-back-color", if (backgroundEnabled) "#AA000000" else "#00000000")
         }
     }
 
@@ -802,25 +941,31 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         currentQualityMode = mode
         withLiveEngine { instance ->
             if (surfaceAttached) {
-                instance.setPropertyAsync("vo", MpvNode.of("gpu"))
-                instance.setPropertyAsync("gpu-api", MpvNode.of("opengl"))
+                setAsyncStringIfChanged(instance, "vo", "gpu")
+                setAsyncStringIfChanged(instance, "gpu-api", "opengl")
             }
             if (mode == VideoQualityMode.QUALITY && activeRenderProfile != "gpu_copy_fallback") {
-                instance.setPropertyAsync("scale", MpvNode.of("spline36"))
-                instance.setPropertyAsync("dscale", MpvNode.of("mitchell"))
-                instance.setPropertyAsync("cscale", MpvNode.of("spline36"))
+                setAsyncStringIfChanged(instance, "scale", "spline36")
+                setAsyncStringIfChanged(instance, "dscale", "mitchell")
+                setAsyncStringIfChanged(instance, "cscale", "spline36")
             }
-            instance.setPropertyAsync("deband", MpvNode.of(deband))
+            setAsyncBoolIfChanged(instance, "deband", deband)
         }
     }
 
-    suspend fun setHwDecMode(mode: HwDecMode) { withLiveEngine { it.setPropertyAsync("hwdec", MpvNode.of(mode.mpvValue)) } }
-    suspend fun setAudioOutputMode(mode: AudioOutputMode) { withLiveEngine { it.setPropertyAsync("ao", MpvNode.of(mode.mpvValue)) } }
+    suspend fun setHwDecMode(mode: HwDecMode) { withLiveEngine { setAsyncStringIfChanged(it, "hwdec", mode.mpvValue) } }
+    suspend fun setAudioOutputMode(mode: AudioOutputMode) { withLiveEngine { setAsyncStringIfChanged(it, "ao", mode.mpvValue) } }
 
     suspend fun setCustomShader(path: String?, enabled: Boolean) {
+        val target = if (enabled && !path.isNullOrBlank() && File(path).isFile) path else ""
+        val shouldApply = synchronized(lifecycleLock) {
+            if (lastAppliedProps["glsl-shaders"] == target) false
+            else { lastAppliedProps["glsl-shaders"] = target; true }
+        }
+        if (!shouldApply) return
         withLiveEngine { instance ->
-            if (enabled && !path.isNullOrBlank() && File(path).isFile) {
-                instance.commandAsync(MpvNode.command("change-list", "glsl-shaders", "set", path))
+            if (target.isNotEmpty()) {
+                instance.commandAsync(MpvNode.command("change-list", "glsl-shaders", "set", target))
             } else {
                 instance.commandAsync(MpvNode.command("change-list", "glsl-shaders", "clr", ""))
             }
@@ -854,29 +999,29 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         withLiveEngine { instance ->
             when (mode) {
                 AspectMode.FIT -> {
-                    instance.setPropertyAsync("keepaspect", MpvNode.of(true))
-                    instance.setPropertyAsync("panscan", MpvNode.of(0.0))
-                    instance.setPropertyAsync("video-aspect-override", MpvNode.of("no"))
+                    setAsyncBoolIfChanged(instance, "keepaspect", true)
+                    setAsyncDoubleIfChanged(instance, "panscan", 0.0)
+                    setAsyncStringIfChanged(instance, "video-aspect-override", "no")
                 }
                 AspectMode.FILL, AspectMode.CROP -> {
-                    instance.setPropertyAsync("keepaspect", MpvNode.of(true))
-                    instance.setPropertyAsync("panscan", MpvNode.of(1.0))
-                    instance.setPropertyAsync("video-aspect-override", MpvNode.of("no"))
+                    setAsyncBoolIfChanged(instance, "keepaspect", true)
+                    setAsyncDoubleIfChanged(instance, "panscan", 1.0)
+                    setAsyncStringIfChanged(instance, "video-aspect-override", "no")
                 }
                 AspectMode.RATIO_16_9 -> {
-                    instance.setPropertyAsync("keepaspect", MpvNode.of(true))
-                    instance.setPropertyAsync("panscan", MpvNode.of(0.0))
-                    instance.setPropertyAsync("video-aspect-override", MpvNode.of("16:9"))
+                    setAsyncBoolIfChanged(instance, "keepaspect", true)
+                    setAsyncDoubleIfChanged(instance, "panscan", 0.0)
+                    setAsyncStringIfChanged(instance, "video-aspect-override", "16:9")
                 }
                 AspectMode.RATIO_21_9 -> {
-                    instance.setPropertyAsync("keepaspect", MpvNode.of(true))
-                    instance.setPropertyAsync("panscan", MpvNode.of(0.0))
-                    instance.setPropertyAsync("video-aspect-override", MpvNode.of("21:9"))
+                    setAsyncBoolIfChanged(instance, "keepaspect", true)
+                    setAsyncDoubleIfChanged(instance, "panscan", 0.0)
+                    setAsyncStringIfChanged(instance, "video-aspect-override", "21:9")
                 }
                 AspectMode.STRETCH -> {
-                    instance.setPropertyAsync("keepaspect", MpvNode.of(false))
-                    instance.setPropertyAsync("panscan", MpvNode.of(0.0))
-                    instance.setPropertyAsync("video-aspect-override", MpvNode.of("no"))
+                    setAsyncBoolIfChanged(instance, "keepaspect", false)
+                    setAsyncDoubleIfChanged(instance, "panscan", 0.0)
+                    setAsyncStringIfChanged(instance, "video-aspect-override", "no")
                 }
             }
         }
@@ -934,8 +1079,10 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         }
     }
 
-    fun setSubMarginY(marginPx: Int) {
-        withLiveEngine { instance -> instance.setPropertyInt("sub-margin-y", marginPx.coerceIn(16, 260)) }
+    fun setSubMarginY(marginPx: Int) = synchronized(lifecycleLock) {
+        val instance = if (isInitializedFlag.get() && !isDestroyedFlag.get()) mpv else null
+        if (instance == null) return@synchronized
+        runCatching { setIntIfChanged(instance, "sub-margin-y", marginPx.coerceIn(16, 260)) }
     }
 
     fun getVideoInfoSnapshot(rawFilename: String, filePath: String, formattedSize: String): VideoInfoSnapshot {
@@ -999,6 +1146,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         directFocusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }
         directFocusRequest = null
         val instance: MPVLib? = synchronized(lifecycleLock) {
+            cancelPendingResizeLocked()
             if (isDestroyedFlag.getAndSet(true)) return@synchronized null
             isInitializedFlag.set(false)
             surfaceAttached = false
@@ -1007,8 +1155,10 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
             activeSourceKey = null
             pendingLoadUri = null
             pendingLoadSourceKey = null
+            pendingLoadRequireSurface = false
             zeroVideoModeActive = false
             savedVideoTrackId = null
+            lastAppliedProps.clear()
             val current = mpv
             mpv = null
             current
@@ -1019,6 +1169,8 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     }
 
     companion object {
+        private const val SURFACE_SIZE_DEBOUNCE_MS = 80L
+
         fun parseTrackList(node: MpvNode): List<TrackInfo> {
             val entries = node.list ?: return emptyList()
             return entries.mapNotNull { entry ->

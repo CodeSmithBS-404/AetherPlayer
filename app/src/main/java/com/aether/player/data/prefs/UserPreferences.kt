@@ -97,6 +97,11 @@ class UserPreferences(private val context: Context) {
     }
 
     suspend fun setLibraryViewMode(mode: LibraryViewMode) = edit { it[KEY_LIBRARY_VIEW_MODE] = mode.name }
+    suspend fun toggleLibraryViewMode() = edit { prefs ->
+        val current = enumOrDefault(prefs[KEY_LIBRARY_VIEW_MODE], LibraryViewMode.LIST)
+        val next = if (current == LibraryViewMode.LIST) LibraryViewMode.POSTER_GRID else LibraryViewMode.LIST
+        prefs[KEY_LIBRARY_VIEW_MODE] = next.name
+    }
     suspend fun setBackgroundPlayMode(mode: BackgroundPlayMode) = edit { it[KEY_BG_MODE] = mode.name }
     suspend fun setIdleStopMinutes(minutes: Int) = edit { it[KEY_IDLE_STOP_MIN] = minutes }
     suspend fun setGesturesEnabled(enabled: Boolean) = edit { it[KEY_GESTURES_ENABLED] = enabled }

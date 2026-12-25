@@ -75,8 +75,10 @@ import android.os.SystemClock
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Precision
 import com.aether.player.AetherApplication
 import com.aether.player.core.model.QueueRepeatMode
 import com.aether.player.core.util.Formatters
@@ -175,8 +177,17 @@ fun AudioMiniPlayerBar(
                 contentAlignment = Alignment.Center,
             ) {
                 if (artworkFile != null) {
-                    val req = remember(artworkFile.absolutePath) {
-                        ImageRequest.Builder(context).data(artworkFile).size(120, 120).crossfade(false).build()
+                    val cacheKey = "audio_mini_${artworkFile.name}"
+                    val req = remember(cacheKey, artworkFile.absolutePath) {
+                        ImageRequest.Builder(context)
+                            .data(artworkFile)
+                            .memoryCacheKey(cacheKey)
+                            .diskCacheKey(cacheKey)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .size(120, 120)
+                            .precision(Precision.INEXACT)
+                            .crossfade(false)
+                            .build()
                     }
                     AsyncImage(model = req, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     if (isVideoBgActive) {
@@ -265,8 +276,18 @@ private fun AudioPlayerFullScreen(
     val artFile = remember(track.albumId, thumbVersion) {
         thumbRepo.getCachedAlbumArt(track.albumId)
     }
-    val artRequest = remember(artFile?.absolutePath) {
-        artFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
+    val artCacheKey = remember(track.albumId) { thumbRepo.albumCacheKey(track.albumId) }
+    val artRequest = remember(artCacheKey, artFile?.absolutePath) {
+        artFile?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .memoryCacheKey(artCacheKey)
+                .diskCacheKey(artCacheKey)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .precision(Precision.INEXACT)
+                .crossfade(false)
+                .build()
+        }
     }
 
     var activeTab by remember { mutableStateOf(AudioDetailTab.ARTWORK) }

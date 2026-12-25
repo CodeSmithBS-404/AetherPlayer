@@ -552,9 +552,16 @@ private fun LibraryContentPane(
 
     val showFolders = subViewTitle == null && state.activeTab == LibraryTab.FOLDERS && state.searchQuery.isBlank()
     val showSeries = subViewTitle == null && state.activeTab == LibraryTab.SERIES && state.searchQuery.isBlank()
-    val showFabOverVideoList = subViewTitle == null && !showFolders && !showSeries && state.videos.isNotEmpty()
-    val gridRows = remember(state.videos, state.viewMode) {
-        if (state.viewMode == LibraryViewMode.POSTER_GRID) state.videos.chunked(2) else emptyList()
+    val hasFab = subViewTitle == null && (state.continueWatching.isNotEmpty() || state.videos.isNotEmpty())
+    val isGridView = state.viewMode == LibraryViewMode.POSTER_GRID
+    val gridFolderRows = remember(state.folders, isGridView) {
+        if (isGridView) state.folders.chunked(2) else emptyList()
+    }
+    val gridSeriesRows = remember(state.series, isGridView) {
+        if (isGridView) state.series.chunked(2) else emptyList()
+    }
+    val gridVideoRows = remember(state.videos, isGridView) {
+        if (isGridView) state.videos.chunked(2) else emptyList()
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -577,8 +584,8 @@ private fun LibraryContentPane(
             state = activeListState,
             reverseLayout = false,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = if (showFabOverVideoList) 72.dp else 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(bottom = if (hasFab) 96.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isGridView) 12.dp else 10.dp),
         ) {
             if (subViewTitle == null && state.searchQuery.isBlank() && state.continueWatching.isNotEmpty()) {
                 item(key = "continue_header", contentType = "header") {
@@ -631,17 +638,43 @@ private fun LibraryContentPane(
 
             when {
                 showFolders -> {
-                    if (state.folders.isEmpty()) item(key = "empty_folders") { EmptyLibraryMessage(if (state.isRefreshing) "Scanning local media…" else "No local videos found.") }
-                    else items(state.folders, key = { "folder_${it.folderPath}" }, contentType = { "folder" }) { folder ->
-                        val click = remember(folder) { { onOpenFolder(folder) } }
-                        FolderListItem(folder = folder, onClick = click, modifier = Modifier.padding(horizontal = 16.dp))
+                    if (state.folders.isEmpty()) {
+                        item(key = "empty_folders") { EmptyLibraryMessage(if (state.isRefreshing) "Scanning local media…" else "No local videos found.") }
+                    } else if (isGridView) {
+                        itemsIndexed(gridFolderRows, key = { _, pair -> "fgrid_${pair.first().folderPath}" }, contentType = { _, _ -> "folder_grid_row" }) { _, pair ->
+                            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                pair.forEach { folder ->
+                                    val click = remember(folder) { { onOpenFolder(folder) } }
+                                    FolderPosterGridCard(folder = folder, onClick = click, modifier = Modifier.weight(1f))
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    } else {
+                        items(state.folders, key = { "folder_${it.folderPath}" }, contentType = { "folder" }) { folder ->
+                            val click = remember(folder) { { onOpenFolder(folder) } }
+                            FolderListItem(folder = folder, onClick = click, modifier = Modifier.padding(horizontal = 16.dp))
+                        }
                     }
                 }
                 showSeries -> {
-                    if (state.series.isEmpty()) item(key = "empty_series") { EmptyLibraryMessage("No TV series detected yet. Files matching S01E02, 1x02, or Episode 04 auto-group here.") }
-                    else items(state.series, key = { "series_${it.seriesName}" }, contentType = { "series" }) { series ->
-                        val click = remember(series) { { onOpenSeries(series) } }
-                        SeriesListItem(series = series, onClick = click, modifier = Modifier.padding(horizontal = 16.dp))
+                    if (state.series.isEmpty()) {
+                        item(key = "empty_series") { EmptyLibraryMessage("No TV series detected yet. Files matching S01E02, 1x02, or Episode 04 auto-group here.") }
+                    } else if (isGridView) {
+                        itemsIndexed(gridSeriesRows, key = { _, pair -> "sgrid_${pair.first().seriesName}" }, contentType = { _, _ -> "series_grid_row" }) { _, pair ->
+                            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                pair.forEach { series ->
+                                    val click = remember(series) { { onOpenSeries(series) } }
+                                    SeriesPosterGridCard(series = series, onClick = click, modifier = Modifier.weight(1f))
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    } else {
+                        items(state.series, key = { "series_${it.seriesName}" }, contentType = { "series" }) { series ->
+                            val click = remember(series) { { onOpenSeries(series) } }
+                            SeriesListItem(series = series, onClick = click, modifier = Modifier.padding(horizontal = 16.dp))
+                        }
                     }
                 }
                 else -> {
@@ -649,9 +682,9 @@ private fun LibraryContentPane(
                         item(key = "empty_videos") {
                             EmptyLibraryMessage(if (state.searchQuery.isNotBlank()) "No videos match \"${state.searchQuery}\"" else if (state.isRefreshing) "Scanning local videos…" else "No local videos found.")
                         }
-                    } else if (state.viewMode == LibraryViewMode.POSTER_GRID) {
-                        itemsIndexed(gridRows, key = { idx, pair -> "grid_${idx}_${pair.first().mediaKey}" }, contentType = { _, _ -> "video_grid_row" }) { _, pair ->
-                            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    } else if (isGridView) {
+                        itemsIndexed(gridVideoRows, key = { _, pair -> "grid_${pair.first().mediaKey}" }, contentType = { _, _ -> "video_grid_row" }) { _, pair ->
+                            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 pair.forEach { video ->
                                     VideoPosterGridCard(
                                         video = video,
@@ -920,12 +953,31 @@ private fun TopMediaBar(
             }
             Spacer(Modifier.weight(1f))
             if (showViewToggle) {
-                IconButton(onClick = onToggleViewMode, modifier = Modifier.size(34.dp)) {
+                val isGrid = viewMode == LibraryViewMode.POSTER_GRID
+                val toggleTint = if (isGrid) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
+                val toggleBg = if (isGrid) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainer
+                val toggleBorder = if (isGrid) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(toggleBg)
+                        .border(0.5.dp, toggleBorder, RoundedCornerShape(50))
+                        .clickable(onClick = onToggleViewMode)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
                     Icon(
-                        if (viewMode == LibraryViewMode.LIST) Icons.Rounded.GridView else Icons.AutoMirrored.Rounded.ViewList,
-                        "Switch view",
-                        tint = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.size(19.dp),
+                        if (isGrid) Icons.Rounded.GridView else Icons.AutoMirrored.Rounded.ViewList,
+                        contentDescription = if (isGrid) "Grid view active, tap to switch to List view" else "List view active, tap to switch to Grid view",
+                        tint = toggleTint,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        viewMode.label,
+                        style = MaterialTheme.typography.labelMedium.copy(color = toggleTint, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -1018,15 +1070,11 @@ private fun SeriesListItem(series: SeriesGroup, onClick: () -> Unit, modifier: M
         positionMs = 0L,
         priority = true,
     )
-    val request = remember(thumbFile?.path) {
-        thumbFile?.let {
-            ImageRequest.Builder(context)
-                .data(it)
-                .size(168, 168)
-                .diskCachePolicy(CachePolicy.DISABLED)
-                .crossfade(false)
-                .build()
-        }
+    val cacheKey = remember(series.seriesName, series.previewUri, series.previewDateModifiedSec) {
+        thumbRepo.cacheKeyFor(series.previewUri, series.previewDateModifiedSec)
+    }
+    val request = remember(cacheKey, thumbFile?.path) {
+        thumbFile?.let { buildThumbnailImageRequest(context, it, cacheKey.ifEmpty { "series_${series.seriesName}" }) }
     }
     Row(modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer).border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
@@ -1047,15 +1095,20 @@ private fun SeriesListItem(series: SeriesGroup, onClick: () -> Unit, modifier: M
             }
         }
         Spacer(Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
             Text(
                 series.seriesName,
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(3.dp))
-            Text(series.subtitleLabel, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium))
+            Text(
+                series.subtitleLabel,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

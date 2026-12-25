@@ -1,5 +1,6 @@
 package com.aether.player.ui.library
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,8 +60,10 @@ import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Precision
 import com.aether.player.AetherApplication
 import com.aether.player.core.model.FolderGroup
+import com.aether.player.core.model.SeriesGroup
 import com.aether.player.core.model.VideoItem
 import com.aether.player.data.media.PersistentThumbnailRepository
 import kotlinx.coroutines.flow.merge
@@ -69,6 +73,26 @@ private val CardShape = RoundedCornerShape(16.dp)
 private val ThumbShape = RoundedCornerShape(14.dp)
 private val FolderThumbShape = RoundedCornerShape(12.dp)
 private val BadgeShape = RoundedCornerShape(6.dp)
+
+private const val THUMB_CACHE_WIDTH = 320
+private const val THUMB_CACHE_HEIGHT = 180
+
+internal fun buildThumbnailImageRequest(
+    context: Context,
+    file: File,
+    cacheKey: String,
+    width: Int = THUMB_CACHE_WIDTH,
+    height: Int = THUMB_CACHE_HEIGHT,
+): ImageRequest = ImageRequest.Builder(context)
+    .data(file)
+    .memoryCacheKey(cacheKey)
+    .diskCacheKey(cacheKey)
+    .memoryCachePolicy(CachePolicy.ENABLED)
+    .diskCachePolicy(CachePolicy.ENABLED)
+    .size(width, height)
+    .precision(Precision.INEXACT)
+    .crossfade(false)
+    .build()
 
 @Composable
 internal fun rememberVideoThumbFile(
@@ -93,7 +117,7 @@ internal fun rememberVideoThumbFile(
     ) {
         if (value != null || contentUri.isNullOrBlank()) return@produceState
         val targetId = thumbRepo.mediaIdFor(contentUri)
-        merge(thumbRepo.readyIds, thumbRepo.scrollIdleVersion).collect { signal ->
+        merge(thumbRepo.readyIds, thumbRepo.scrollIdleVersion, thumbRepo.readyVersion).collect { signal ->
             if (signal is Long || signal == targetId) {
                 val found = thumbRepo.getCachedVideoThumbnail(
                     contentUri = contentUri,
@@ -134,7 +158,7 @@ internal fun rememberFolderThumbFile(
             folder.candidateUris.forEach { add(thumbRepo.mediaIdFor(it)) }
         }
         if (targetIds.isEmpty()) return@produceState
-        merge(thumbRepo.readyIds, thumbRepo.scrollIdleVersion).collect { signal ->
+        merge(thumbRepo.readyIds, thumbRepo.scrollIdleVersion, thumbRepo.readyVersion).collect { signal ->
             if (signal is Long || (signal is String && signal in targetIds)) {
                 val found = thumbRepo.getCachedFolderThumbnail(
                     candidateUris = folder.candidateUris,
@@ -164,7 +188,7 @@ internal fun rememberAlbumArtFile(
     ) {
         if (value != null || albumId <= 0L) return@produceState
         val targetId = "album_$albumId"
-        merge(thumbRepo.readyIds, thumbRepo.scrollIdleVersion).collect { signal ->
+        merge(thumbRepo.readyIds, thumbRepo.scrollIdleVersion, thumbRepo.readyVersion).collect { signal ->
             if (signal is Long || signal == targetId) {
                 val found = thumbRepo.getCachedAlbumArt(albumId)
                 if (found != null) {
@@ -222,15 +246,12 @@ fun ContinueWatchingCard(
             positionMs = video.positionMs,
         )
     }
-    val request = remember(thumbFile?.path) {
-        thumbFile?.let {
-            ImageRequest.Builder(context)
-                .data(it)
-                .size(360, 202)
-                .diskCachePolicy(CachePolicy.DISABLED)
-                .crossfade(false)
-                .build()
-        }
+    val cacheKey = remember(video.mediaKey, video.dateModifiedSec, video.isAudioOnly, video.albumId) {
+        if (video.isAudioOnly) thumbRepo.albumCacheKey(video.albumId)
+        else thumbRepo.cacheKeyFor(video.contentUri, video.dateModifiedSec)
+    }
+    val request = remember(cacheKey, thumbFile?.path) {
+        thumbFile?.let { buildThumbnailImageRequest(context, it, cacheKey) }
     }
 
     Column(
@@ -310,15 +331,11 @@ fun VideoListItem(
         durationMs = video.durationMs,
         positionMs = video.positionMs,
     )
-    val request = remember(thumbFile?.path) {
-        thumbFile?.let {
-            ImageRequest.Builder(context)
-                .data(it)
-                .size(360, 202)
-                .diskCachePolicy(CachePolicy.DISABLED)
-                .crossfade(false)
-                .build()
-        }
+    val cacheKey = remember(video.mediaKey, video.dateModifiedSec) {
+        thumbRepo.cacheKeyFor(video.contentUri, video.dateModifiedSec)
+    }
+    val request = remember(cacheKey, thumbFile?.path) {
+        thumbFile?.let { buildThumbnailImageRequest(context, it, cacheKey) }
     }
 
     Row(
@@ -407,15 +424,11 @@ fun VideoPosterGridCard(
         durationMs = video.durationMs,
         positionMs = video.positionMs,
     )
-    val request = remember(thumbFile?.path) {
-        thumbFile?.let {
-            ImageRequest.Builder(context)
-                .data(it)
-                .size(360, 202)
-                .diskCachePolicy(CachePolicy.DISABLED)
-                .crossfade(false)
-                .build()
-        }
+    val cacheKey = remember(video.mediaKey, video.dateModifiedSec) {
+        thumbRepo.cacheKeyFor(video.contentUri, video.dateModifiedSec)
+    }
+    val request = remember(cacheKey, thumbFile?.path) {
+        thumbFile?.let { buildThumbnailImageRequest(context, it, cacheKey) }
     }
 
     Column(
@@ -445,9 +458,22 @@ fun VideoPosterGridCard(
             }
         }
         Row(modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, top = 7.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(video.cleanTitle.ifBlank { video.title }, style = MaterialTheme.typography.titleMedium.copy(fontSize = 12.5.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(video.formattedSize, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp, fontFeatureSettings = "tnum"), maxLines = 1, softWrap = false)
+            Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
+                Text(
+                    video.cleanTitle.ifBlank { video.title },
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 12.5.sp, lineHeight = 16.5.sp, fontWeight = FontWeight.SemiBold),
+                    maxLines = 2,
+                    minLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    video.formattedSize,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp, fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             Box {
                 IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(28.dp)) {
@@ -470,15 +496,9 @@ fun MusicListItem(track: VideoItem, onClick: () -> Unit, modifier: Modifier = Mo
     val context = LocalContext.current
     val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
     val artFile = rememberAlbumArtFile(thumbRepo, track.albumId)
-    val request = remember(artFile?.path) {
-        artFile?.let {
-            ImageRequest.Builder(context)
-                .data(it)
-                .size(160, 160)
-                .diskCachePolicy(CachePolicy.DISABLED)
-                .crossfade(false)
-                .build()
-        }
+    val cacheKey = remember(track.albumId) { thumbRepo.albumCacheKey(track.albumId) }
+    val request = remember(cacheKey, artFile?.path) {
+        artFile?.let { buildThumbnailImageRequest(context, it, cacheKey, width = 160, height = 160) }
     }
 
     Row(
@@ -518,15 +538,9 @@ fun MusicGroupListItem(
     val context = LocalContext.current
     val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
     val artFile = rememberAlbumArtFile(thumbRepo, albumId)
-    val request = remember(artFile?.path) {
-        artFile?.let {
-            ImageRequest.Builder(context)
-                .data(it)
-                .size(160, 160)
-                .diskCachePolicy(CachePolicy.DISABLED)
-                .crossfade(false)
-                .build()
-        }
+    val cacheKey = remember(albumId) { thumbRepo.albumCacheKey(albumId) }
+    val request = remember(cacheKey, artFile?.path) {
+        artFile?.let { buildThumbnailImageRequest(context, it, cacheKey, width = 160, height = 160) }
     }
     Row(
         modifier = modifier
@@ -571,15 +585,11 @@ fun FolderListItem(folder: FolderGroup, onClick: () -> Unit, modifier: Modifier 
     val context = LocalContext.current
     val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
     val thumbFile = rememberFolderThumbFile(thumbRepo, folder)
-    val request = remember(thumbFile?.path) {
-        thumbFile?.let {
-            ImageRequest.Builder(context)
-                .data(it)
-                .size(280, 175)
-                .diskCachePolicy(CachePolicy.DISABLED)
-                .crossfade(false)
-                .build()
-        }
+    val cacheKey = remember(folder.folderPath, folder.previewUri, folder.previewDateModifiedSec) {
+        thumbRepo.cacheKeyFor(folder.previewUri, folder.previewDateModifiedSec)
+    }
+    val request = remember(cacheKey, thumbFile?.path) {
+        thumbFile?.let { buildThumbnailImageRequest(context, it, cacheKey.ifEmpty { "folder_${folder.folderPath}" }) }
     }
 
     Row(
@@ -609,7 +619,7 @@ fun FolderListItem(folder: FolderGroup, onClick: () -> Unit, modifier: Modifier 
             }
         }
         Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
             Text(
                 folder.folderName,
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold),
@@ -621,6 +631,144 @@ fun FolderListItem(folder: FolderGroup, onClick: () -> Unit, modifier: Modifier 
                 folder.subtitleLabel,
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+fun FolderPosterGridCard(folder: FolderGroup, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
+    val thumbFile = rememberFolderThumbFile(thumbRepo, folder)
+    val cacheKey = remember(folder.folderPath, folder.previewUri, folder.previewDateModifiedSec) {
+        thumbRepo.cacheKeyFor(folder.previewUri, folder.previewDateModifiedSec)
+    }
+    val request = remember(cacheKey, thumbFile?.path) {
+        thumbFile?.let { buildThumbnailImageRequest(context, it, cacheKey.ifEmpty { "folder_${folder.folderPath}" }) }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(CardShape)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CardShape)
+            .clickable(onClick = onClick),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 10f)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        ) {
+            if (request != null) {
+                AsyncImage(model = request, contentDescription = folder.folderName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xD0080B12))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        "${folder.videoCount}",
+                        style = MaterialTheme.typography.labelSmall.copy(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp).align(Alignment.Center))
+            }
+        }
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Text(
+                folder.folderName,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold),
+                maxLines = 2,
+                minLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                folder.subtitleLabel,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+fun SeriesPosterGridCard(series: SeriesGroup, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
+    val thumbFile = rememberVideoThumbFile(
+        thumbRepo = thumbRepo,
+        contentUri = series.previewUri,
+        dateModifiedSec = series.previewDateModifiedSec,
+        durationMs = series.previewDurationMs,
+        positionMs = 0L,
+        priority = true,
+    )
+    val cacheKey = remember(series.seriesName, series.previewUri, series.previewDateModifiedSec) {
+        thumbRepo.cacheKeyFor(series.previewUri, series.previewDateModifiedSec)
+    }
+    val request = remember(cacheKey, thumbFile?.path) {
+        thumbFile?.let { buildThumbnailImageRequest(context, it, cacheKey.ifEmpty { "series_${series.seriesName}" }) }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(CardShape)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CardShape)
+            .clickable(onClick = onClick),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 10f)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        ) {
+            if (request != null) {
+                AsyncImage(model = request, contentDescription = series.seriesName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xD0080B12))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        "${series.totalEpisodes}",
+                        style = MaterialTheme.typography.labelSmall.copy(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                Icon(Icons.Rounded.Tv, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp).align(Alignment.Center))
+            }
+        }
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Text(
+                series.seriesName,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold),
+                maxLines = 2,
+                minLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                series.subtitleLabel,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

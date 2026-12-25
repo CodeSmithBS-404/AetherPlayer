@@ -59,7 +59,7 @@ data class GlobalSortConfig(
 }
 
 enum class HwDecMode(val label: String, val mpvValue: String) {
-    HW_PLUS("HW+ (Auto)", "mediacodec,mediacodec-copy"),
+    HW_PLUS("HW+ (Auto)", "mediacodec-copy,auto-safe"),
     HW_COPY("HW Copy", "mediacodec-copy"),
     SW("Software", "no"),
 }

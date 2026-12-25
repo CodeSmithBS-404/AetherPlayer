@@ -76,6 +76,7 @@ data class PlayerUiState(
     val autoBgForSession: Boolean = false,
     val isPaused: Boolean = false,
     val isBuffering: Boolean = false,
+    val firstFrameRendered: Boolean = false,
     val isHudVisible: Boolean = true,
     val requestedOrientationDecision: OrientationDecision? = null,
     val isOrientationManuallyLocked: Boolean = false,
@@ -178,6 +179,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var cropProbeJob: Job? = null
     private var watchdogJob: Job? = null
     private var stallWatchdogJob: Job? = null
+    private var firstFrameRevealJob: Job? = null
     private var seekCoalesceJob: Job? = null
     private var pendingSeekDeltaSec: Double = 0.0
     private var governorJob: Job? = null
@@ -270,6 +272,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     title = titleOverride?.takeIf { t -> t.isNotBlank() } ?: AetherPlaybackEngine.activeTitle.value,
                     durationSec = if (currentDur > 0.0) currentDur else it.durationSec,
                     isAudioOnly = bgController.isAudioOnly,
+                    firstFrameRendered = bgController.isAudioOnly,
                     isManualBgPlayArmed = bgController.isManualBgPlayArmed,
                     autoBgForSession = bgController.autoBgForSession,
                     isPaused = engine.getPaused(),
@@ -365,6 +368,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     filePath = videoItem?.filePath.orEmpty(),
                     formattedFileSize = videoItem?.formattedSize.orEmpty(),
                     isAudioOnly = audioOnly,
+                    firstFrameRendered = audioOnly,
                     isManualBgPlayArmed = false,
                     autoBgForSession = false,
                     durationSec = (videoItem?.durationMs ?: 0L) / 1000.0,
@@ -638,6 +642,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                             tryInstantFirstFrameOrientation()
                             applyAutoUpscaleWithCache()
                             startStallWatchdog()
+                            scheduleFirstFrameFallbackReveal()
+                        } else {
+                            _uiState.update { it.copy(firstFrameRendered = true) }
+                        }
+                    }
+
+                    is MpvPlayerEvent.PlaybackRestart -> {
+                        firstFrameRevealJob?.cancel()
+                        if (!_uiState.value.firstFrameRendered) {
+                            _uiState.update { it.copy(firstFrameRendered = true) }
                         }
                     }
 
@@ -817,6 +831,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             if (positionObserverJob?.isActive == true) return
             positionObserverJob = viewModelScope.launch {
                 engine.positionFlow().filterNotNull().collect { pos ->
+                    if (pos > 0.0 && !_uiState.value.firstFrameRendered) {
+                        firstFrameRevealJob?.cancel()
+                        _uiState.update { it.copy(firstFrameRendered = true) }
+                    }
                     if (android.os.SystemClock.elapsedRealtime() >= seekLockUntilMs) {
                         _positionSec.value = pos
                     }
@@ -859,6 +877,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (next != null) { seekTo(next.startSeconds); showToast("Skipped ${current.title}") }
     }
 
+    private fun scheduleFirstFrameFallbackReveal(delayMs: Long = 450L) {
+        firstFrameRevealJob?.cancel()
+        firstFrameRevealJob = viewModelScope.launch {
+            delay(delayMs)
+            if (!_uiState.value.firstFrameRendered && activeSurface?.isValid == true) {
+                _uiState.update { it.copy(firstFrameRendered = true) }
+            }
+        }
+    }
+
     fun onSurfaceAvailable(surface: Surface, width: Int, height: Int) {
         activeSurface = surface
         if (!isHandingOffToBg) {
@@ -876,13 +904,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (_uiState.value.fps > 0.0) {
             engine.applyDisplayFrameRate(surface, _uiState.value.fps, _uiState.value.settings.autoMatchFrameRate)
         }
+        if (!_uiState.value.isAudioOnly) {
+            scheduleFirstFrameFallbackReveal(delayMs = if (_uiState.value.isPaused) 240L else 420L)
+        }
         maybeAutoResumeAfterUnlock()
     }
 
     fun onSurfaceSizeChanged(width: Int, height: Int) { engine.updateSurfaceSize(width, height) }
 
     fun onSurfaceDestroyed() {
+        firstFrameRevealJob?.cancel()
         activeSurface = null
+        if (!_uiState.value.isAudioOnly) {
+            _uiState.update { it.copy(firstFrameRendered = false) }
+        }
         persistPlaybackState()
         if (!bgController.isBackgroundServiceActive && !bgController.isManualBgPlayArmed) {
             // Detach surface only — NEVER destroy or stop libmpv or clear loadedMediaKey!
@@ -1063,7 +1098,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (!engine.isReady) return
         val margin = if (hudVisible) {
             val isLandscape = app.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-            if (isLandscape) 135 else 155
+            if (isLandscape) 165 else 195
         } else {
             24
         }

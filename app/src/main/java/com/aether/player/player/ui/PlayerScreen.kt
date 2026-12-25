@@ -18,6 +18,8 @@ import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -55,12 +57,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -90,6 +94,7 @@ import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 private const val ACTION_PIP_PLAY_PAUSE = "com.aether.player.PIP_PLAY_PAUSE"
@@ -132,6 +137,21 @@ fun PlayerScreen(
     var doubleTapStackSec by remember { mutableIntStateOf(0) }
     var lastDoubleTapAt by remember { mutableLongStateOf(0L) }
     var isInPipMode by remember { mutableStateOf(false) }
+    var hasEntered by remember { mutableStateOf(false) }
+    var isExiting by remember { mutableStateOf(false) }
+    val transitionScope = rememberCoroutineScope()
+
+    val showScreen = hasEntered && !isExiting
+    val screenAlpha by animateFloatAsState(
+        targetValue = if (showScreen) 1f else 0f,
+        animationSpec = tween(durationMillis = if (isExiting) 180 else 220),
+        label = "player_screen_alpha",
+    )
+    val screenScale by animateFloatAsState(
+        targetValue = if (showScreen) 1f else 0.965f,
+        animationSpec = tween(durationMillis = if (isExiting) 180 else 220),
+        label = "player_screen_scale",
+    )
 
     val edgeRejectPx = with(density) { 28.dp.toPx() }
 
@@ -144,9 +164,20 @@ fun PlayerScreen(
 
     val configuration = LocalConfiguration.current
 
-    BackHandler {
+    fun exitWithTransition(onDone: () -> Unit) {
+        if (isExiting) return
+        isExiting = true
         viewModel.onExplicitExit()
-        onBack()
+        transitionScope.launch {
+            delay(180L)
+            onDone()
+        }
+    }
+
+    LaunchedEffect(Unit) { hasEntered = true }
+
+    BackHandler {
+        exitWithTransition(onBack)
     }
 
     LaunchedEffect(mediaKey, uri) {
@@ -428,7 +459,12 @@ fun PlayerScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(OledBlack).then(gestureModifier)) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(OledBlack)
+            .then(gestureModifier),
+    ) {
         // Optional subtle Ambient Mode glow behind letterboxed videos (off by default to keep True OLED black)
         if (state.settings.ambientModeEnabled) {
             Box(
@@ -464,10 +500,31 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
+        // Solid #000000 cover overlay until first video frame is ready (and during entry/exit)
+        // to eliminate harsh cuts, stretched frames, or green/black flashes on launch & unlock
+        AnimatedVisibility(
+            visible = !showScreen || (!state.isAudioOnly && !state.firstFrameRendered),
+            enter = fadeIn(tween(140)),
+            exit = fadeOut(tween(180)),
+        ) {
+            Box(modifier = Modifier.fillMaxSize().background(OledBlack))
+        }
+
         if (brightnessLevel < 0f) {
             val dimAlpha = ((-brightnessLevel) / 0.45f * 0.78f).coerceIn(0f, 0.78f)
             Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = dimAlpha)))
         }
+
+        // Smooth fade/scale layer for HUD and playback overlays without recreating SurfaceView
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = screenAlpha
+                    scaleX = screenScale
+                    scaleY = screenScale
+                },
+        ) {
 
         // Animated Double-Tap Seek Ripples (Left / Right curved zones)
         AnimatedVisibility(
@@ -507,8 +564,8 @@ fun PlayerScreen(
             PlayerHud(
                 state = state,
                 positionFlow = viewModel.positionSec,
-                onBack = { viewModel.onExplicitExit(); onBack() },
-                onGoHome = { viewModel.onExplicitExit(); onGoHome() },
+                onBack = { exitWithTransition(onBack) },
+                onGoHome = { exitWithTransition(onGoHome) },
                 onTogglePlayPause = viewModel::togglePlayPause,
                 onSeekTo = viewModel::seekTo,
                 onSeekFast = viewModel::seekFastKeyframe,
@@ -617,6 +674,7 @@ fun PlayerScreen(
             Box(modifier = Modifier.fillMaxSize().background(Color(0xCC000000)).padding(32.dp), contentAlignment = Alignment.Center) {
                 Text(message, style = MaterialTheme.typography.titleMedium.copy(color = Color(0xFFFF8A80)), textAlign = TextAlign.Center)
             }
+        }
         }
     }
 }

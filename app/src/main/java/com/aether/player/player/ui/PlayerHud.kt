@@ -237,16 +237,48 @@ fun PlayerHud(
 
     AnimatedVisibility(visible = state.isHudVisible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Soft edge scrims so controls stay crisp over bright HDR scenes
+            // Soft edge scrims so controls and lifted subtitles stay crisp over bright HDR scenes
             Box(modifier = Modifier.fillMaxWidth().height(112.dp).align(Alignment.TopCenter).background(Brush.verticalGradient(listOf(Color(0xA6000000), Color.Transparent))))
-            Box(modifier = Modifier.fillMaxWidth().height(190.dp).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000)))))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.45f to Color(0x55000000),
+                            1.0f to Color(0xD0000000),
+                        ),
+                    ),
+            )
+
+            // --- CENTER TRANSPORT CONTROLS: Strictly centered on the full screen ---
+            Row(
+                modifier = Modifier.align(Alignment.Center),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                CenterCircleButton(Icons.Rounded.SkipPrevious, "Previous Video", 46, 22, primary = false, onClick = onPrevVideo)
+                CenterCircleButton(Icons.Rounded.Replay10, "Back", 54, 26, primary = false) { onSeekBy(-state.settings.doubleTapSeekSec.toDouble()) }
+                CenterCircleButton(
+                    icon = if (state.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                    desc = if (state.isPaused) "Play" else "Pause",
+                    size = 72,
+                    iconSize = 38,
+                    primary = true,
+                    onClick = onTogglePlayPause,
+                )
+                CenterCircleButton(Icons.Rounded.Forward10, "Forward", 54, 26, primary = false) { onSeekBy(state.settings.doubleTapSeekSec.toDouble()) }
+                CenterCircleButton(Icons.Rounded.SkipNext, "Next Video", 46, 22, primary = false, onClick = onNextVideo)
+            }
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout))
                     .navigationBarsPadding()
-                    .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 10.dp),
+                    .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
             ) {
                 // --- TOP ROW: Three Separated Frosted Pills ---
                 Row(
@@ -322,36 +354,17 @@ fun PlayerHud(
                     }
                 }
 
-                // --- CENTER TRANSPORT CONTROLS: Prev Video | -10s | Play/Pause | +10s | Next Video ---
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
-                ) {
-                    CenterCircleButton(Icons.Rounded.SkipPrevious, "Previous Video", 46, 22, primary = false, onClick = onPrevVideo)
-                    CenterCircleButton(Icons.Rounded.Replay10, "Back", 54, 26, primary = false) { onSeekBy(-state.settings.doubleTapSeekSec.toDouble()) }
-                    CenterCircleButton(
-                        icon = if (state.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                        desc = if (state.isPaused) "Play" else "Pause",
-                        size = 72,
-                        iconSize = 38,
-                        primary = true,
-                        onClick = onTogglePlayPause,
-                    )
-                    CenterCircleButton(Icons.Rounded.Forward10, "Forward", 54, 26, primary = false) { onSeekBy(state.settings.doubleTapSeekSec.toDouble()) }
-                    CenterCircleButton(Icons.Rounded.SkipNext, "Next Video", 46, 22, primary = false, onClick = onNextVideo)
-                }
-
-                // --- BOTTOM DOCK: Thick Capsule Seekbar Pill + Split Bottom Action Pills ---
+                // --- BOTTOM DOCK: Chapter Bar + Thick Capsule Seekbar Pill + Split Bottom Action Pills ---
                 Column(
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // Chapter quick-nav row when embedded chapters exist
+                    // Chapter quick-nav row docked cleanly right above the seek bar
                     if (state.chapters.size > 1 || state.currentChapterTitle != null) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         ) {
                             if (state.chapters.size > 1) {
                                 GlassPill(modifier = Modifier.clickable(onClick = onPrevChapter)) {
@@ -385,7 +398,7 @@ fun PlayerHud(
                             .clip(RoundedCornerShape(28.dp))
                             .background(FrostedPillBg)
                             .border(1.dp, FrostedPillBorder, RoundedCornerShape(28.dp))
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .padding(horizontal = 16.dp, vertical = 7.dp),
                     ) {
                         ThickCapsuleSeekBar(
                             positionFlow = positionFlow,
@@ -412,7 +425,7 @@ fun PlayerHud(
                             Row(
                                 modifier = Modifier
                                     .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 ActionButton(Icons.Rounded.Audiotrack, "Audio") { onOpenSheet(PlayerSheet.AUDIO) }
@@ -431,7 +444,7 @@ fun PlayerHud(
                                 .border(1.dp, FrostedPillBorder, RoundedCornerShape(26.dp)),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 ActionButton(Icons.Rounded.AspectRatio, state.aspectMode.label, onCycleAspect)
@@ -682,7 +695,7 @@ private fun CenterCircleButton(icon: ImageVector, desc: String, size: Int, iconS
 @Composable
 private fun ActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
     Column(
-        modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
+        modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {

@@ -82,7 +82,7 @@ class AetherApplication : Application(), SingletonImageLoader.Factory {
             .crossfade(false)
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.22)
+                    .maxSizePercent(context, 0.25)
                     .build()
             }
             .diskCache {

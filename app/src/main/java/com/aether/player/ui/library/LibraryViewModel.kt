@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -151,7 +152,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         .flowOn(Dispatchers.Default)
 
     private val globalSortFlow = prefs.settings.map { it.globalSort }
-    private val viewModeFlow = prefs.settings.map { it.libraryViewMode }
+    private val viewModeFlow = prefs.settings.map { it.libraryViewMode }.distinctUntilChanged()
 
     val uiState: StateFlow<LibraryUiState> = combine(
         indexedCatalogFlow,
@@ -403,11 +404,6 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleViewMode() {
-        val next = if (uiState.value.viewMode == LibraryViewMode.LIST) {
-            LibraryViewMode.POSTER_GRID
-        } else {
-            LibraryViewMode.LIST
-        }
-        viewModelScope.launch { prefs.setLibraryViewMode(next) }
+        viewModelScope.launch { prefs.toggleLibraryViewMode() }
     }
 }
