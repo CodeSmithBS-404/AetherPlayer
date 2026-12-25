@@ -71,11 +71,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.os.SystemClock
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
-import coil3.video.videoFrameMillis
+import com.aether.player.AetherApplication
 import com.aether.player.core.model.QueueRepeatMode
 import com.aether.player.core.util.Formatters
 import com.aether.player.core.util.LrcParser
@@ -102,6 +104,8 @@ fun AudioMiniPlayerBar(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
+    val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
     val queueState by AudioQueueManager.state.collectAsStateWithLifecycle()
     val isPlaying by AetherPlaybackEngine.isPlaying.collectAsStateWithLifecycle()
     val isAudioOnly by AetherPlaybackEngine.isAudioOnly.collectAsStateWithLifecycle()
@@ -119,6 +123,11 @@ fun AudioMiniPlayerBar(
 
     val displayTitle = if (isVideoBgActive) activeTitle else track!!.cleanTitle.ifBlank { track.title }
     val displaySubtitle = if (isVideoBgActive) "Background Video · Tap to return" else track!!.artist.ifBlank { track.folderName }
+
+    val artworkFile = remember(isVideoBgActive, activeThumbUri, track?.albumId, thumbVersion) {
+        if (isVideoBgActive) thumbRepo.peekVideoThumbnail(activeThumbUri)
+        else track?.albumId?.let { thumbRepo.getCachedAlbumArt(it) }
+    }
 
     // Lightweight progress fraction while mini-player is visible
     var progress by remember { mutableDoubleStateOf(0.0) }
@@ -165,13 +174,15 @@ fun AudioMiniPlayerBar(
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (isVideoBgActive && activeThumbUri.isNotBlank()) {
-                    val req = remember(activeThumbUri) {
-                        ImageRequest.Builder(context).data(activeThumbUri).size(120, 120).crossfade(false).videoFrameMillis(5000L).build()
+                if (artworkFile != null) {
+                    val req = remember(artworkFile.absolutePath) {
+                        ImageRequest.Builder(context).data(artworkFile).size(120, 120).crossfade(false).build()
                     }
                     AsyncImage(model = req, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    Box(Modifier.fillMaxSize().background(Color(0x55000000)))
-                    Icon(Icons.Rounded.Headphones, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    if (isVideoBgActive) {
+                        Box(Modifier.fillMaxSize().background(Color(0x55000000)))
+                        Icon(Icons.Rounded.Headphones, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    }
                 } else {
                     Icon(
                         if (isVideoBgActive) Icons.Rounded.Headphones else Icons.Rounded.MusicNote,
@@ -245,30 +256,48 @@ private fun AudioPlayerFullScreen(
     onGoHome: () -> Unit,
 ) {
     val context = LocalContext.current
+    val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
+    val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val isPlaying by AetherPlaybackEngine.isPlaying.collectAsStateWithLifecycle()
     val track = queueState.currentTrack ?: return
 
+    val artFile = remember(track.albumId, thumbVersion) {
+        thumbRepo.getCachedAlbumArt(track.albumId)
+    }
+    val artRequest = remember(artFile?.absolutePath) {
+        artFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
+    }
+
     var activeTab by remember { mutableStateOf(AudioDetailTab.ARTWORK) }
     var posSec by remember { mutableDoubleStateOf(0.0) }
     var durSec by remember { mutableDoubleStateOf((track.durationMs / 1000.0).coerceAtLeast(1.0)) }
-    var isDragging by remember { mutableStateOf(false) }
+    var isUserSeeking by remember { mutableStateOf(false) }
     var dragPosSec by remember { mutableDoubleStateOf(0.0) }
+    var seekLockUntilMs by remember { mutableLongStateOf(0L) }
+    var lastDragSeekMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(track.mediaKey) {
+        posSec = 0.0
+        dragPosSec = 0.0
+        isUserSeeking = false
+        seekLockUntilMs = 0L
         while (isActive) {
             val engine = AetherPlaybackEngine.getEngineOrNull()
             if (engine != null && engine.isReady) {
-                if (!isDragging) posSec = engine.getPositionSeconds().coerceAtLeast(0.0)
+                val now = SystemClock.elapsedRealtime()
+                if (!isUserSeeking && now >= seekLockUntilMs) {
+                    posSec = engine.getPositionSeconds().coerceAtLeast(0.0)
+                }
                 val d = engine.getDurationSeconds()
                 if (d > 0.5) durSec = d
                 AetherPlaybackEngine.updatePlaying(!engine.getPaused())
             }
-            delay(350L)
+            delay(300L)
         }
     }
 
-    val displayPosSec = if (isDragging) dragPosSec else posSec
+    val displayPosSec = if (isUserSeeking) dragPosSec else posSec
     val activeLyricIdx = remember(queueState.lyrics, displayPosSec) {
         LrcParser.activeLineIndex(queueState.lyrics, (displayPosSec * 1000.0).toLong())
     }
@@ -315,7 +344,11 @@ private fun AudioPlayerFullScreen(
                             .border(0.75.dp, OledBorder, RoundedCornerShape(30.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(96.dp))
+                        if (artRequest != null) {
+                            AsyncImage(model = artRequest, contentDescription = track.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        } else {
+                            Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(96.dp))
+                        }
                     }
                 }
                 AudioDetailTab.LYRICS -> {
@@ -329,7 +362,12 @@ private fun AudioPlayerFullScreen(
                                     text = line.text,
                                     style = MaterialTheme.typography.titleMedium.copy(fontSize = if (isCurrent) 20.sp else 16.sp, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal, color = if (isCurrent) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.45f)),
                                     textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth().clickable { scope.launch { AetherPlaybackEngine.getEngineOrNull()?.seekAbsolute(line.timestampMs / 1000.0) } }.padding(horizontal = 8.dp),
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        val target = (line.timestampMs / 1000.0).coerceAtLeast(0.0)
+                                        posSec = target
+                                        seekLockUntilMs = SystemClock.elapsedRealtime() + 450L
+                                        AetherPlaybackEngine.getEngineOrNull()?.seekExactNow(target)
+                                    }.padding(horizontal = 8.dp),
                                 )
                             }
                         }
@@ -364,13 +402,28 @@ private fun AudioPlayerFullScreen(
 
         Spacer(Modifier.height(12.dp))
         Text(track.cleanTitle.ifBlank { track.title }, style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(listOfNotNull(track.artist.takeIf { it.isNotBlank() }, track.extension.takeIf { it.isNotBlank() }).joinToString(" · ").ifBlank { "Local Audio" }, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.72f), maxLines = 1)
+        Text(listOfNotNull(track.artist.takeIf { it.isNotBlank() }, track.album.takeIf { it.isNotBlank() }, track.extension.takeIf { it.isNotBlank() }).joinToString(" · ").ifBlank { "Local Audio" }, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.72f), maxLines = 1)
 
         Spacer(Modifier.height(12.dp))
         Slider(
-            value = displayPosSec.toFloat().coerceIn(0f, durSec.toFloat()),
-            onValueChange = { isDragging = true; dragPosSec = it.toDouble() },
-            onValueChangeFinished = { val target = dragPosSec; isDragging = false; posSec = target; scope.launch { AetherPlaybackEngine.getEngineOrNull()?.seekAbsolute(target) } },
+            value = displayPosSec.toFloat().coerceIn(0f, durSec.toFloat().coerceAtLeast(1f)),
+            onValueChange = { raw ->
+                val target = raw.toDouble().coerceIn(0.0, durSec)
+                isUserSeeking = true
+                dragPosSec = target
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastDragSeekMs >= 120L) {
+                    lastDragSeekMs = now
+                    AetherPlaybackEngine.getEngineOrNull()?.seekKeyframeNow(target)
+                }
+            },
+            onValueChangeFinished = {
+                val target = dragPosSec.coerceIn(0.0, durSec)
+                isUserSeeking = false
+                posSec = target
+                seekLockUntilMs = SystemClock.elapsedRealtime() + 450L
+                AetherPlaybackEngine.getEngineOrNull()?.seekExactNow(target)
+            },
             valueRange = 0f..durSec.toFloat().coerceAtLeast(1f),
             colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary, activeTrackColor = MaterialTheme.colorScheme.primary, inactiveTrackColor = Color.White.copy(alpha = 0.22f)),
         )

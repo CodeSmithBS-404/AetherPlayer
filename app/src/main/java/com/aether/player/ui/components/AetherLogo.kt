@@ -66,23 +66,16 @@ fun AetherWordmark(
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         AetherLogoMark(size = 24.dp)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "Aether",
-                style = MaterialTheme.typography.headlineSmall.copy(
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 20.sp,
-                ),
-            )
-            Text(
-                text = "Player",
-                style = MaterialTheme.typography.headlineSmall.copy(
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 20.sp,
-                ),
-            )
-        }
+        Text(
+            text = "Aether",
+            style = MaterialTheme.typography.headlineSmall.copy(
+                color = Color.White,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 19.sp,
+                letterSpacing = (-0.3).sp,
+            ),
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }

@@ -1,5 +1,6 @@
 package com.aether.player.player.ui
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,7 +34,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -41,7 +42,6 @@ import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -62,6 +62,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -92,10 +93,10 @@ import com.aether.player.core.util.Formatters
 import com.aether.player.player.PlayerSheet
 import com.aether.player.player.PlayerUiState
 import kotlinx.coroutines.flow.StateFlow
-import kotlin.math.abs
 
-private val SubtleGlass = Color(0x990D1017)
-private val SubtleBorder = Color(0x14FFFFFF)
+// Sleek high-contrast Frosted-Pill style (#B30B0F19 + subtle 1dp hairline border)
+private val FrostedPillBg = Color(0xB30B0F19)
+private val FrostedPillBorder = Color(0x28FFFFFF)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -108,6 +109,8 @@ fun PlayerHud(
     onSeekTo: (Double) -> Unit,
     onSeekFast: (Double) -> Unit,
     onSeekBy: (Double) -> Unit,
+    onPrevChapter: () -> Unit,
+    onNextChapter: () -> Unit,
     onEnterBackgroundPlay: () -> Unit,
     onLongPressBackgroundPlay: () -> Unit,
     onEnterPip: () -> Unit,
@@ -153,12 +156,13 @@ fun PlayerHud(
         }
     }
 
+    // Hold-anywhere for 2.0x Speed floating top-center pill
     if (state.isHoldSpeedActive) {
         Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 18.dp), contentAlignment = Alignment.TopCenter) {
             GlassPill {
-                Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("${state.settings.holdSpeed}x", color = Color.White, style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold))
                     Icon(Icons.Rounded.FastForward, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                    Text("${state.settings.holdSpeed}x Speed", color = Color.White, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -166,7 +170,7 @@ fun PlayerHud(
 
     AnimatedVisibility(visible = state.skipChapterPrompt != null && state.screenLockMode == ScreenLockMode.NONE, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
         state.skipChapterPrompt?.let { chapter ->
-            Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(end = 18.dp, bottom = 112.dp), contentAlignment = Alignment.BottomEnd) {
+            Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(end = 18.dp, bottom = 128.dp), contentAlignment = Alignment.BottomEnd) {
                 Row(
                     modifier = Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary).clickable(onClick = onSkipIntro).padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -183,7 +187,7 @@ fun PlayerHud(
         state.upNextVideo?.let { next ->
             Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(18.dp), contentAlignment = Alignment.BottomEnd) {
                 Column(
-                    modifier = Modifier.width(264.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xEB0D1017)).border(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(16.dp)).padding(14.dp),
+                    modifier = Modifier.width(264.dp).clip(RoundedCornerShape(16.dp)).background(FrostedPillBg).border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(16.dp)).padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text("Up Next in ${state.upNextCountdownSec}s", style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary))
@@ -217,115 +221,160 @@ fun PlayerHud(
 
     AnimatedVisibility(visible = state.isHudVisible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) {
-            Box(modifier = Modifier.fillMaxWidth().height(112.dp).align(Alignment.TopCenter).background(Brush.verticalGradient(listOf(Color(0xDC000000), Color.Transparent))))
-            Box(modifier = Modifier.fillMaxWidth().height(190.dp).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xEE000000)))))
+            // Subtle edge scrims for extra contrast over bright HDR/white frames
+            Box(modifier = Modifier.fillMaxWidth().height(92.dp).align(Alignment.TopCenter).background(Brush.verticalGradient(listOf(Color(0x99000000), Color.Transparent))))
+            Box(modifier = Modifier.fillMaxWidth().height(175.dp).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xC2000000)))))
 
-            Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 8.dp, vertical = 6.dp)) {
-                // Top Bar: Back, Home, Marquee Title + Status Chip, Headphones (tap=BG, long=Stay), PiP, Lock
-                Row(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
-                    }
-                    IconButton(onClick = onGoHome, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Rounded.Home, "Home", tint = Color.White, modifier = Modifier.size(20.dp))
-                    }
-                    Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                        Text(
-                            text = state.title,
-                            style = MaterialTheme.typography.titleMedium.copy(color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                            modifier = Modifier.basicMarquee(),
-                        )
+            Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 10.dp, vertical = 8.dp)) {
+                // --- Top Bar: Frosted Pill Containers ---
+                Row(
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Left Pill: [← Home | Clean Title]
+                    GlassPill(modifier = Modifier.weight(1f)) {
                         Row(
+                            modifier = Modifier.padding(end = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.clickable { onOpenSheet(PlayerSheet.INFO) },
                         ) {
-                            val isHw = state.hwdecLabel.startsWith("mediacodec")
-                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (isHw) MaterialTheme.colorScheme.primary else Color(0xFFF59E0B)))
-                            Text(state.decoderBadge, style = MaterialTheme.typography.labelSmall.copy(color = Color(0xCCFFFFFF)))
-                        }
-                    }
-                    // Headphones button: Tap = BG play right now, Long-press = Toggle Stay in BG on Home/Screen-Off
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .combinedClickable(
-                                onClick = onEnterBackgroundPlay,
-                                onLongClick = onLongPressBackgroundPlay,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Rounded.Headphones,
-                            "Background Play (long-press to auto-keep)",
-                            tint = if (state.autoBgForSession || state.isManualBgPlayArmed) MaterialTheme.colorScheme.primary else Color.White,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        if (state.autoBgForSession) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = (-6).dp, y = 6.dp)
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
+                            IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(onClick = onGoHome, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.Home, "Home", tint = Color.White, modifier = Modifier.size(19.dp))
+                            }
+                            Text(
+                                text = state.title,
+                                style = MaterialTheme.typography.titleMedium.copy(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f).padding(start = 4.dp).basicMarquee(),
                             )
                         }
                     }
-                    IconButton(onClick = onEnterPip, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Rounded.PictureInPictureAlt, "Picture-in-Picture", tint = Color.White, modifier = Modifier.size(20.dp))
+
+                    // Status Pill: [• HW • 24fps]
+                    GlassPill(modifier = Modifier.clickable { onOpenSheet(PlayerSheet.INFO) }) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            val isHw = state.hwdecLabel.startsWith("mediacodec")
+                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (isHw) MaterialTheme.colorScheme.primary else Color(0xFFF59E0B)))
+                            Text(state.decoderBadge, style = MaterialTheme.typography.labelSmall.copy(color = Color.White, fontSize = 10.5.sp), maxLines = 1)
+                        }
                     }
-                    IconButton(onClick = { onSetLockMode(ScreenLockMode.STANDARD) }, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Rounded.Lock, "Lock Screen", tint = Color.White, modifier = Modifier.size(19.dp))
+
+                    // Action Pill: [Headphones | PiP | Lock]
+                    GlassPill {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .combinedClickable(onClick = onEnterBackgroundPlay, onLongClick = onLongPressBackgroundPlay),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Headphones,
+                                    "Background Play",
+                                    tint = if (state.autoBgForSession || state.isManualBgPlayArmed) MaterialTheme.colorScheme.primary else Color.White,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                                if (state.autoBgForSession) {
+                                    Box(modifier = Modifier.align(Alignment.TopEnd).offset(x = (-6).dp, y = 6.dp).size(6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                                }
+                            }
+                            IconButton(onClick = onEnterPip, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.PictureInPictureAlt, "PiP", tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { onSetLockMode(ScreenLockMode.STANDARD) }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.Lock, "Lock", tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+                        }
                     }
                 }
 
-                // Center Transport Controls
+                // --- Center Transport Controls: High-Contrast Dark Circular Buttons + Cyan Ring ---
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(32.dp),
                 ) {
-                    CenterIconButton(Icons.Rounded.Replay10, "Back", 50, 30) { onSeekBy(-state.settings.doubleTapSeekSec.toDouble()) }
-                    CenterIconButton(
+                    CenterCircleButton(Icons.Rounded.Replay10, "Back", 56, 28, primary = false) { onSeekBy(-state.settings.doubleTapSeekSec.toDouble()) }
+                    CenterCircleButton(
                         icon = if (state.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                         desc = if (state.isPaused) "Play" else "Pause",
-                        size = 68,
+                        size = 72,
                         iconSize = 38,
                         primary = true,
                         onClick = onTogglePlayPause,
                     )
-                    CenterIconButton(Icons.Rounded.Forward10, "Forward", 50, 30) { onSeekBy(state.settings.doubleTapSeekSec.toDouble()) }
+                    CenterCircleButton(Icons.Rounded.Forward10, "Forward", 56, 28, primary = false) { onSeekBy(state.settings.doubleTapSeekSec.toDouble()) }
                 }
 
-                // Bottom Dock: Precision Fine-Scrubbing Seekbar + Scrollable Action Strip
-                Column(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FineScrubChapterSeekBar(
-                        positionFlow = positionFlow,
-                        durationSec = state.durationSec,
-                        chapters = state.chapters,
-                        bookmarks = state.bookmarks,
-                        onSeekFast = onSeekFast,
-                        onSeekExact = onSeekTo,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                // --- Bottom Dock: Frosted Seekbar Pill + Frosted Action Pill ---
+                Column(
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Frosted Seekbar Container + YouTube-style tappable Chapter Title
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(FrostedPillBg)
+                            .border(1.dp, FrostedPillBorder, RoundedCornerShape(20.dp))
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
                     ) {
-                        ActionButton(Icons.Rounded.Audiotrack, "Audio") { onOpenSheet(PlayerSheet.AUDIO) }
-                        ActionButton(Icons.Rounded.Subtitles, "Sub") { onOpenSheet(PlayerSheet.SUBTITLE) }
-                        ActionButton(Icons.Rounded.Speed, state.speedLabel) { onOpenSheet(PlayerSheet.SPEED) }
-                        ActionButton(Icons.Rounded.AutoAwesome, "AI Upscale") { onOpenSheet(PlayerSheet.VIDEO) }
-                        ActionButton(Icons.AutoMirrored.Rounded.List, "Chapters") { onOpenSheet(PlayerSheet.CHAPTERS) }
-                        ActionButton(Icons.AutoMirrored.Rounded.QueueMusic, "Queue") { onOpenSheet(PlayerSheet.QUEUE) }
-                        ActionButton(Icons.Rounded.AspectRatio, state.aspectMode.label, onCycleAspect)
-                        ActionButton(Icons.Rounded.ScreenRotation, "Rotate", onToggleOrientation)
-                        ActionButton(Icons.Rounded.Info, "Info") { onOpenSheet(PlayerSheet.INFO) }
-                        ActionButton(Icons.Rounded.MoreHoriz, "Tools") { onOpenSheet(PlayerSheet.TOOLS) }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            state.currentChapterTitle?.let { chTitle ->
+                                Row(
+                                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { onOpenSheet(PlayerSheet.CHAPTERS) }.padding(horizontal = 4.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(chTitle, style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary, fontSize = 11.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("›", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
+                                }
+                            }
+                            DecoupledChapterSeekBar(
+                                positionFlow = positionFlow,
+                                durationSec = state.durationSec,
+                                chapters = state.chapters,
+                                bookmarks = state.bookmarks,
+                                onSeekFast = onSeekFast,
+                                onSeekExact = onSeekTo,
+                            )
+                        }
+                    }
+
+                    // Frosted Action Pill Bar (fits cleanly in both Portrait & Landscape)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(FrostedPillBg)
+                            .border(1.dp, FrostedPillBorder, RoundedCornerShape(20.dp)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ActionButton(Icons.Rounded.Audiotrack, "Audio") { onOpenSheet(PlayerSheet.AUDIO) }
+                            ActionButton(Icons.Rounded.Subtitles, "Sub") { onOpenSheet(PlayerSheet.SUBTITLE) }
+                            ActionButton(Icons.Rounded.Speed, state.speedLabel) { onOpenSheet(PlayerSheet.SPEED) }
+                            ActionButton(Icons.Rounded.AutoAwesome, "Video") { onOpenSheet(PlayerSheet.VIDEO) }
+                            ActionButton(Icons.AutoMirrored.Rounded.List, "Chapters") { onOpenSheet(PlayerSheet.CHAPTERS) }
+                            ActionButton(Icons.Rounded.AspectRatio, state.aspectMode.label, onCycleAspect)
+                            ActionButton(Icons.Rounded.ScreenRotation, "Rotate", onToggleOrientation)
+                            ActionButton(Icons.Rounded.MoreHoriz, "Tools") { onOpenSheet(PlayerSheet.TOOLS) }
+                        }
                     }
                 }
             }
@@ -333,7 +382,7 @@ fun PlayerHud(
     }
 
     AnimatedVisibility(visible = state.toastMessage != null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 62.dp), contentAlignment = Alignment.TopCenter) {
+        Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 64.dp), contentAlignment = Alignment.TopCenter) {
             state.toastMessage?.let { msg ->
                 GlassPill { Text(msg, color = Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)) }
             }
@@ -349,87 +398,92 @@ fun PlayerHud(
         PlayerSheet.INFO -> VideoInfoSheet(state.videoInfo, onCloseSheet)
         PlayerSheet.TOOLS -> ToolsSheet(state, onSetSpeed, onAddBookmark, onFrameBack, onFrameForward, onScreenshot, onToggleAbLoop, { onOpenSheet(PlayerSheet.SLEEP_TIMER) }, { onOpenSheet(PlayerSheet.INFO) }, onSetLockMode, onResetZoom, onCloseSheet)
         PlayerSheet.SLEEP_TIMER -> SleepTimerSheet(state, onSetSleepMinutes, onToggleSleepEnd, onCloseSheet)
-        PlayerSheet.CHAPTERS -> ChapterAndBookmarksSheet(state.chapters, state.bookmarks, { ch -> onSeekTo(ch.startSeconds); onCloseSheet() }, { bm -> onSeekTo(bm.timestampMs / 1000.0); onCloseSheet() }, onAddBookmark, onDeleteBookmark, onCloseSheet)
+        PlayerSheet.CHAPTERS -> ChapterAndBookmarksSheet(state.chapters, state.currentChapterIndex, state.bookmarks, { ch -> onSeekTo(ch.startSeconds); onCloseSheet() }, onPrevChapter, onNextChapter, { bm -> onSeekTo(bm.timestampMs / 1000.0); onCloseSheet() }, onAddBookmark, onDeleteBookmark, onCloseSheet)
         null -> Unit
     }
 }
 
 /**
- * Precision seekbar with:
- * - Instantaneous keyframe seeking while dragging + exact seek on release
- * - Vertical Fine-Scrubbing: drag finger UP to shift sensitivity (`Normal` -> `Half` -> `Quarter` -> `Fine`)
- * - Real chapter ticks & bookmark diamond markers
+ * Decoupled Drag-State Seekbar (NEVER snaps back!):
+ * - Local `isUserSeeking`, `dragPreviewSeconds`, and `seekLockUntilMs` (450 ms settle lock).
+ * - Vertical slide-up shifts sensitivity (`Normal` -> `0.5x` -> `0.25x`).
+ * - Floating preview bubble displays target timestamp + matching chapter title.
  */
 @Composable
-private fun FineScrubChapterSeekBar(
+private fun DecoupledChapterSeekBar(
     positionFlow: StateFlow<Double>,
     durationSec: Double,
     chapters: List<ChapterInfo>,
     bookmarks: List<BookmarkItem>,
     onSeekFast: (Double) -> Unit,
     onSeekExact: (Double) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val livePosSec by positionFlow.collectAsStateWithLifecycle()
     val safeDuration = durationSec.coerceAtLeast(1.0)
-    var isDragging by remember { mutableStateOf(false) }
-    var dragSec by remember { mutableFloatStateOf(0f) }
+    var isUserSeeking by remember { mutableStateOf(false) }
+    var dragPreviewSec by remember { mutableFloatStateOf(0f) }
+    var seekLockUntilMs by remember { mutableLongStateOf(0L) }
     var dragVerticalOffset by remember { mutableFloatStateOf(0f) }
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
 
     val (sensitivityLabel, speedFactor) = when {
-        dragVerticalOffset < -160f -> "Fine (10%)" to 0.10f
-        dragVerticalOffset < -95f -> "Quarter (25%)" to 0.25f
-        dragVerticalOffset < -40f -> "Half (50%)" to 0.50f
+        dragVerticalOffset < -130f -> "Fine 0.25x" to 0.25f
+        dragVerticalOffset < -55f -> "Slow 0.5x" to 0.50f
         else -> "Normal" to 1.0f
     }
 
-    val displaySec = if (isDragging) dragSec.toDouble() else livePosSec
+    val isLocked = isUserSeeking || SystemClock.elapsedRealtime() < seekLockUntilMs
+    val displaySec = if (isLocked) dragPreviewSec.toDouble() else livePosSec
     val displayFraction = (displaySec / safeDuration).toFloat().coerceIn(0f, 1f)
+    val previewChapter = remember(chapters, displaySec) {
+        chapters.lastOrNull { it.startSeconds <= displaySec }?.title
+    }
     val primaryColor = MaterialTheme.colorScheme.primary
 
-    Column(modifier = modifier) {
-        if (isDragging) {
-            Box(modifier = Modifier.fillMaxWidth().padding(bottom = 3.dp), contentAlignment = Alignment.Center) {
+    Column {
+        if (isUserSeeking) {
+            Box(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp), contentAlignment = Alignment.Center) {
                 GlassPill {
                     Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(Formatters.formatDurationSeconds(displaySec), style = MaterialTheme.typography.labelMedium.copy(color = primaryColor, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"))
-                        Text(sensitivityLabel, style = MaterialTheme.typography.labelSmall.copy(color = Color(0xCCFFFFFF)))
+                        previewChapter?.let { Text(it, style = MaterialTheme.typography.labelSmall.copy(color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        if (sensitivityLabel != "Normal") Text(sensitivityLabel, style = MaterialTheme.typography.labelSmall.copy(color = Color(0xFFF59E0B)))
                     }
                 }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(Formatters.formatDurationSeconds(displaySec), style = MaterialTheme.typography.labelMedium.copy(color = Color.White, fontFeatureSettings = "tnum"))
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(32.dp)
+                    .height(28.dp)
                     .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                     .pointerInput(safeDuration) {
                         detectDragGestures(
                             onDragStart = { offset ->
-                                isDragging = true
+                                isUserSeeking = true
                                 dragVerticalOffset = 0f
                                 val frac = (offset.x / trackWidthPx).coerceIn(0f, 1f)
-                                dragSec = (frac * safeDuration).toFloat()
-                                onSeekFast(dragSec.toDouble())
+                                dragPreviewSec = (frac * safeDuration).toFloat()
+                                onSeekFast(dragPreviewSec.toDouble())
                             },
                             onDrag = { change, dragAmount ->
                                 change.consume()
-                                dragVerticalOffset = (dragVerticalOffset + dragAmount.y).coerceIn(-240f, 20f)
+                                dragVerticalOffset = (dragVerticalOffset + dragAmount.y).coerceIn(-220f, 20f)
                                 val deltaFrac = (dragAmount.x / trackWidthPx) * speedFactor
-                                dragSec = (dragSec + deltaFrac * safeDuration.toFloat()).coerceIn(0f, safeDuration.toFloat())
-                                onSeekFast(dragSec.toDouble())
+                                dragPreviewSec = (dragPreviewSec + deltaFrac * safeDuration.toFloat()).coerceIn(0f, safeDuration.toFloat())
+                                onSeekFast(dragPreviewSec.toDouble())
                             },
                             onDragEnd = {
-                                val target = dragSec.toDouble()
-                                isDragging = false
+                                val target = dragPreviewSec.toDouble()
+                                seekLockUntilMs = SystemClock.elapsedRealtime() + 450L
+                                isUserSeeking = false
                                 dragVerticalOffset = 0f
                                 onSeekExact(target)
                             },
                             onDragCancel = {
-                                isDragging = false
+                                isUserSeeking = false
                                 dragVerticalOffset = 0f
                             },
                         )
@@ -438,19 +492,17 @@ private fun FineScrubChapterSeekBar(
             ) {
                 Canvas(modifier = Modifier.fillMaxWidth().height(16.dp)) {
                     val cy = size.height / 2f
-                    val trackH = 3.5.dp.toPx()
-                    // Inactive track
-                    drawLine(Color(0x3DFFFFFF), Offset(0f, cy), Offset(size.width, cy), strokeWidth = trackH, cap = StrokeCap.Round)
-                    // Active track
+                    val trackH = 4.dp.toPx()
+                    drawLine(Color(0x40FFFFFF), Offset(0f, cy), Offset(size.width, cy), strokeWidth = trackH, cap = StrokeCap.Round)
                     val thumbX = (size.width * displayFraction).coerceIn(0f, size.width)
                     drawLine(primaryColor, Offset(0f, cy), Offset(thumbX, cy), strokeWidth = trackH, cap = StrokeCap.Round)
-                    // Chapter ticks (only real interior chapters)
+                    // Chapter divider notches
                     if (chapters.size > 1 && durationSec > 5.0) {
                         for (ch in chapters) {
                             val frac = (ch.startSeconds / durationSec).toFloat()
-                            if (frac in 0.03f..0.97f) {
+                            if (frac in 0.02f..0.98f) {
                                 val x = size.width * frac
-                                drawLine(if (ch.isSkipTarget) Color(0xFFF59E0B) else Color(0xCCFFFFFF), Offset(x, cy - 4.dp.toPx()), Offset(x, cy + 4.dp.toPx()), strokeWidth = 1.5.dp.toPx())
+                                drawLine(Color(0xEE0B0F19), Offset(x, cy - 4.5.dp.toPx()), Offset(x, cy + 4.5.dp.toPx()), strokeWidth = 2.dp.toPx())
                             }
                         }
                     }
@@ -462,24 +514,30 @@ private fun FineScrubChapterSeekBar(
                         }
                     }
                     // Crisp thumb
-                    drawCircle(Color.White, radius = if (isDragging) 8.5.dp.toPx() else 6.dp.toPx(), center = Offset(thumbX, cy))
-                    drawCircle(primaryColor, radius = if (isDragging) 5.dp.toPx() else 3.5.dp.toPx(), center = Offset(thumbX, cy))
+                    drawCircle(Color.White, radius = if (isUserSeeking) 8.5.dp.toPx() else 6.5.dp.toPx(), center = Offset(thumbX, cy))
+                    drawCircle(primaryColor, radius = if (isUserSeeking) 5.dp.toPx() else 3.5.dp.toPx(), center = Offset(thumbX, cy))
                 }
             }
-            Text(Formatters.formatDurationSeconds(durationSec), style = MaterialTheme.typography.labelMedium.copy(color = Color(0xB8FFFFFF), fontFeatureSettings = "tnum"))
+            Text(Formatters.formatDurationSeconds(durationSec), style = MaterialTheme.typography.labelMedium.copy(color = Color(0xC0FFFFFF), fontFeatureSettings = "tnum"))
         }
     }
 }
 
 @Composable
 fun GlassPill(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Box(modifier = modifier.clip(RoundedCornerShape(50)).background(SubtleGlass).border(0.5.dp, SubtleBorder, RoundedCornerShape(50))) { content() }
+    Box(modifier = modifier.clip(RoundedCornerShape(50)).background(FrostedPillBg).border(1.dp, FrostedPillBorder, RoundedCornerShape(50))) { content() }
 }
 
 @Composable
-private fun CenterIconButton(icon: ImageVector, desc: String, size: Int, iconSize: Int, primary: Boolean = false, onClick: () -> Unit) {
+private fun CenterCircleButton(icon: ImageVector, desc: String, size: Int, iconSize: Int, primary: Boolean, onClick: () -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
     Box(
-        modifier = Modifier.size(size.dp).clip(CircleShape).background(if (primary) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f) else Color(0x66000000)).clickable(onClick = onClick),
+        modifier = Modifier
+            .size(size.dp)
+            .clip(CircleShape)
+            .background(Color(0xB80B0F19))
+            .border(if (primary) 2.dp else 1.dp, if (primary) accent.copy(alpha = 0.85f) else FrostedPillBorder, CircleShape)
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, desc, tint = Color.White, modifier = Modifier.size(iconSize.dp))
@@ -489,11 +547,11 @@ private fun CenterIconButton(icon: ImageVector, desc: String, size: Int, iconSiz
 @Composable
 private fun ActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
     Column(
-        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 9.dp, vertical = 6.dp),
+        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Icon(icon, label, tint = Color.White, modifier = Modifier.size(20.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall.copy(color = Color(0xE0FFFFFF), fontSize = 9.5.sp), maxLines = 1)
+        Icon(icon, label, tint = Color.White, modifier = Modifier.size(19.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall.copy(color = Color(0xE8FFFFFF), fontSize = 9.5.sp), maxLines = 1)
     }
 }

@@ -104,9 +104,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
-import coil3.request.bitmapConfig
 import coil3.request.crossfade
-import coil3.video.videoFrameMillis
+import com.aether.player.AetherApplication
 import com.aether.player.core.model.FolderGroup
 import com.aether.player.core.model.GlobalSortConfig
 import com.aether.player.core.model.GlobalSortField
@@ -128,6 +127,7 @@ import com.aether.player.ui.theme.OledSurface
 import com.aether.player.ui.theme.OledSurfaceContainer
 import com.aether.player.ui.theme.OledSurfaceHigh
 import com.aether.player.ui.vault.VaultScreen
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -155,13 +155,20 @@ fun LibraryScreen(
 
     val libraryListState = rememberLazyListState()
     val musicListState = rememberLazyListState()
+    val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
+
+    // Pause background thumbnail extraction during rapid list flings for locked 120Hz scrolling
+    LaunchedEffect(libraryListState, musicListState) {
+        snapshotFlow { libraryListState.isScrollInProgress || musicListState.isScrollInProgress }
+            .collect { scrolling -> thumbRepo.setFlingPaused(scrolling) }
+    }
 
     val showMiniPlayer = (audioState.currentTrack != null || (!isAudioOnly && isBgMode && activeMediaKey.isNotBlank())) && !audioState.isExpanded
 
     val deleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             Toast.makeText(context, "Deleted", Toast.LENGTH_SHORT).show()
-            viewModel.refreshLibrary()
+            viewModel.refreshLibrary(force = true)
         }
     }
 
@@ -177,7 +184,7 @@ fun LibraryScreen(
         scope.launch {
             val ok = withContext(Dispatchers.IO) { runCatching { context.contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false) }
             Toast.makeText(context, if (ok) "Deleted" else "Unable to delete file", Toast.LENGTH_SHORT).show()
-            if (ok) viewModel.refreshLibrary()
+            if (ok) viewModel.refreshLibrary(force = true)
         }
     }
 
@@ -195,7 +202,8 @@ fun LibraryScreen(
         AetherPlaybackEngine.setBackgroundMode(true)
         AetherPlaybackEngine.updatePlaying(true)
         val engine = AetherPlaybackEngine.getOrCreateEngine(context)
-        if (!engine.isReady) engine.initialize((context.applicationContext as com.aether.player.AetherApplication).latestSettings)
+        if (!engine.isReady) engine.initialize((context.applicationContext as AetherApplication).latestSettings)
+        engine.ensureAudioFocus(true)
         engine.enterZeroVideoMode()
         engine.loadFile(video.contentUri, video.filePath, video.positionMs / 1000.0, requireSurface = false)
         com.aether.player.player.AetherPlaybackService.startBackgroundPlay(context)
@@ -279,12 +287,15 @@ fun LibraryScreen(
     fun goAudioHome() {
         val wasExpanded = audioState.isExpanded
         AudioQueueManager.collapseFullPlayer()
-        if (bottomTab == BottomNavTab.MUSIC && !wasExpanded) scope.launch { musicListState.animateScrollToItem(0) }
+        val inMusicSubGroup = state.selectedMusicGroupKey != null
+        viewModel.closeMusicGroup()
+        if (bottomTab == BottomNavTab.MUSIC && !wasExpanded && !inMusicSubGroup) scope.launch { musicListState.animateScrollToItem(0) }
         bottomTab = BottomNavTab.MUSIC
     }
 
     val inSubView = state.selectedFolderPath != null || state.selectedSeriesName != null
     BackHandler(enabled = audioState.isExpanded) { AudioQueueManager.collapseFullPlayer() }
+    BackHandler(enabled = !audioState.isExpanded && state.selectedMusicGroupKey != null && bottomTab == BottomNavTab.MUSIC) { viewModel.closeMusicGroup() }
     BackHandler(enabled = !audioState.isExpanded && inSubView && bottomTab == BottomNavTab.LIBRARY) { viewModel.closeSubView() }
 
     Box(modifier = Modifier.fillMaxSize().background(OledBlack)) {
@@ -331,8 +342,12 @@ fun LibraryScreen(
                         else MusicContentPane(
                             state = state, listState = musicListState, searchExpanded = searchExpanded, hasUpdateBadge = hasUpdateBadge,
                             onToggleSearch = { searchExpanded = !searchExpanded; if (!searchExpanded) viewModel.onSearchQueryChange("") },
-                            onSearchChange = viewModel::onSearchQueryChange, onOpenGlobalSort = { showSortSheet = true },
-                            onRefresh = viewModel::refreshLibrary, onOpenSettings = onOpenSettings, onGoHome = { goVideoHome() },
+                            onSearchChange = viewModel::onSearchQueryChange,
+                            onMusicTabSelected = viewModel::onMusicTabSelected,
+                            onOpenMusicGroup = viewModel::openMusicGroup,
+                            onCloseMusicGroup = viewModel::closeMusicGroup,
+                            onOpenGlobalSort = { showSortSheet = true },
+                            onRefresh = { viewModel.refreshLibrary(force = true) }, onOpenSettings = onOpenSettings, onGoHome = { goVideoHome() },
                             onPlayTrackAt = { idx -> AudioQueueManager.playMusicQueue(context, state.musicTracks, idx, expand = false) },
                         )
                     }
@@ -343,7 +358,7 @@ fun LibraryScreen(
                             onToggleSearch = { searchExpanded = !searchExpanded; if (!searchExpanded) viewModel.onSearchQueryChange("") },
                             onSearchChange = viewModel::onSearchQueryChange, onTabSelected = viewModel::onTabSelected,
                             onToggleViewMode = viewModel::toggleViewMode, onOpenGlobalSort = { showSortSheet = true },
-                            onRefresh = viewModel::refreshLibrary, onOpenFolder = viewModel::openFolder,
+                            onRefresh = { viewModel.refreshLibrary(force = true) }, onOpenFolder = viewModel::openFolder,
                             onOpenSeries = viewModel::openSeries, onCloseSubView = viewModel::closeSubView,
                             onGoHome = { goVideoHome() }, onOpenSettings = onOpenSettings,
                             onPlayVideo = { video -> AudioQueueManager.setVideoPlaylist(state.videos); PlayerActivity.launchVideo(context, video) },
@@ -576,24 +591,116 @@ private fun LibraryContentPane(
 
 @Composable
 private fun MusicContentPane(
-    state: LibraryUiState, listState: LazyListState, searchExpanded: Boolean, hasUpdateBadge: Boolean,
-    onToggleSearch: () -> Unit, onSearchChange: (String) -> Unit, onOpenGlobalSort: () -> Unit,
-    onRefresh: () -> Unit, onOpenSettings: () -> Unit, onGoHome: () -> Unit, onPlayTrackAt: (Int) -> Unit,
+    state: LibraryUiState,
+    listState: LazyListState,
+    searchExpanded: Boolean,
+    hasUpdateBadge: Boolean,
+    onToggleSearch: () -> Unit,
+    onSearchChange: (String) -> Unit,
+    onMusicTabSelected: (MusicTab) -> Unit,
+    onOpenMusicGroup: (String) -> Unit,
+    onCloseMusicGroup: () -> Unit,
+    onOpenGlobalSort: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onGoHome: () -> Unit,
+    onPlayTrackAt: (Int) -> Unit,
 ) {
+    val groupTitle = state.selectedMusicGroupTitle
     Column(modifier = Modifier.fillMaxSize()) {
         TopMediaBar(
-            useWordmark = false, titleText = "Music", showBack = false, showHome = true,
-            viewMode = state.viewMode, showViewToggle = false, sortConfig = state.globalSort, isRefreshing = state.isRefreshing,
-            searchExpanded = searchExpanded, hasUpdateBadge = hasUpdateBadge, onBack = {}, onGoHome = onGoHome,
-            onToggleViewMode = {}, onOpenGlobalSort = onOpenGlobalSort, onRefresh = onRefresh,
-            onToggleSearch = onToggleSearch, onOpenSettings = onOpenSettings,
+            useWordmark = false,
+            titleText = groupTitle ?: "Music",
+            showBack = groupTitle != null,
+            showHome = true,
+            viewMode = state.viewMode,
+            showViewToggle = false,
+            sortConfig = state.globalSort,
+            isRefreshing = state.isRefreshing,
+            searchExpanded = searchExpanded,
+            hasUpdateBadge = hasUpdateBadge,
+            onBack = onCloseMusicGroup,
+            onGoHome = onGoHome,
+            onToggleViewMode = {},
+            onOpenGlobalSort = onOpenGlobalSort,
+            onRefresh = onRefresh,
+            onToggleSearch = onToggleSearch,
+            onOpenSettings = onOpenSettings,
         )
-        if (searchExpanded) SearchFieldBar(state.searchQuery, "Instant Trie search songs or artists…", onSearchChange)
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (state.musicTracks.isEmpty()) item(key = "empty_music") { EmptyLibraryMessage(if (state.searchQuery.isNotBlank()) "No music matches \"${state.searchQuery}\"" else "No music files found.") }
-            else itemsIndexed(state.musicTracks, key = { _, track -> "mus_${track.mediaKey}" }, contentType = { _, _ -> "music" }) { index, track ->
-                val click = remember(track.mediaKey, index) { { onPlayTrackAt(index) } }
-                MusicListItem(track = track, onClick = click)
+        if (searchExpanded) SearchFieldBar(state.searchQuery, "Instant Trie search songs, albums, or artists…", onSearchChange)
+
+        if (groupTitle == null && state.searchQuery.isBlank()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(MusicTab.entries, key = { it.name }, contentType = { "music_chip" }) { tab ->
+                    val selected = state.activeMusicTab == tab
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onMusicTabSelected(tab) },
+                        label = { Text(tab.label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
+                            containerColor = OledSurfaceContainer,
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(true, selected, OledBorder, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                    )
+                }
+            }
+        }
+
+        val showSongs = groupTitle != null || state.searchQuery.isNotBlank() || state.activeMusicTab == MusicTab.SONGS
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when {
+                showSongs -> {
+                    if (state.musicTracks.isEmpty()) item(key = "empty_music") { EmptyLibraryMessage(if (state.searchQuery.isNotBlank()) "No music matches \"${state.searchQuery}\"" else "No music files found.") }
+                    else itemsIndexed(state.musicTracks, key = { _, track -> "mus_${track.mediaKey}" }, contentType = { _, _ -> "music" }) { index, track ->
+                        val click = remember(track.mediaKey, index) { { onPlayTrackAt(index) } }
+                        MusicListItem(track = track, onClick = click)
+                    }
+                }
+                state.activeMusicTab == MusicTab.FOLDERS -> {
+                    if (state.musicFolders.isEmpty()) item(key = "empty_mfolders") { EmptyLibraryMessage("No music folders found.") }
+                    else items(state.musicFolders, key = { "mf_${it.key}" }, contentType = { "mgroup" }) { grp ->
+                        MusicGroupListItem(
+                            title = grp.title,
+                            subtitle = grp.subtitle,
+                            albumId = grp.albumId,
+                            isFolder = true,
+                            onClick = { onOpenMusicGroup(grp.key) },
+                        )
+                    }
+                }
+                state.activeMusicTab == MusicTab.ALBUMS -> {
+                    if (state.musicAlbums.isEmpty()) item(key = "empty_malbums") { EmptyLibraryMessage("No albums found.") }
+                    else items(state.musicAlbums, key = { "ma_${it.key}" }, contentType = { "mgroup" }) { grp ->
+                        MusicGroupListItem(
+                            title = grp.title,
+                            subtitle = grp.subtitle,
+                            albumId = grp.albumId,
+                            onClick = { onOpenMusicGroup(grp.key) },
+                        )
+                    }
+                }
+                state.activeMusicTab == MusicTab.ARTISTS -> {
+                    if (state.musicArtists.isEmpty()) item(key = "empty_martists") { EmptyLibraryMessage("No artists found.") }
+                    else items(state.musicArtists, key = { "mar_${it.key}" }, contentType = { "mgroup" }) { grp ->
+                        MusicGroupListItem(
+                            title = grp.title,
+                            subtitle = grp.subtitle,
+                            albumId = grp.albumId,
+                            isArtist = true,
+                            onClick = { onOpenMusicGroup(grp.key) },
+                        )
+                    }
+                }
             }
         }
     }
@@ -611,7 +718,7 @@ private fun TopMediaBar(
         if (showBack) IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onBackground) }
         Box(modifier = Modifier.weight(1f).padding(start = 4.dp), contentAlignment = Alignment.CenterStart) {
             if (useWordmark) AetherWordmark()
-            else Text(titleText, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            else Text(titleText, style = MaterialTheme.typography.headlineSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
         if (showHome) IconButton(onClick = onGoHome, modifier = Modifier.size(34.dp)) { Icon(Icons.Rounded.Home, "Home", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp)) }
         if (showViewToggle) {
@@ -624,7 +731,7 @@ private fun TopMediaBar(
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Icon(Icons.AutoMirrored.Rounded.Sort, "Global Sort", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-            Text(sortConfig.chipLabel, style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary, fontSize = 10.5.sp), maxLines = 1)
+            Text(sortConfig.chipLabel, style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary, fontSize = 10.5.sp), maxLines = 1, softWrap = false)
         }
         if (isRefreshing) CircularProgressIndicator(modifier = Modifier.padding(horizontal = 8.dp).size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
         else IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) { Icon(Icons.Rounded.Refresh, "Refresh", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp)) }
@@ -673,13 +780,32 @@ private fun GlobalSortSheet(config: GlobalSortConfig, onSelectField: (GlobalSort
 @Composable
 private fun SeriesListItem(series: SeriesGroup, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val request = remember(series.previewUri) {
-        series.previewUri?.let { uri -> ImageRequest.Builder(context).data(uri).size(160, 160).bitmapConfig(Bitmap.Config.RGB_565).crossfade(false).videoFrameMillis(5000L).build() }
+    val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
+    val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
+    val thumbFile = remember(series.previewUri, thumbVersion) {
+        val uri = series.previewUri ?: return@remember null
+        thumbRepo.peekVideoThumbnail(uri) ?: thumbRepo.getCachedVideoThumbnail(uri, 0L, 10_000L, 0L)
+    }
+    val request = remember(thumbFile?.absolutePath) {
+        thumbFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
     }
     Row(modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(OledSurfaceContainer).border(0.5.dp, OledBorder, RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(OledSurfaceHigh), contentAlignment = Alignment.Center) {
-            if (request != null) { AsyncImage(model = request, contentDescription = series.seriesName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()); Box(Modifier.fillMaxSize().background(Color(0x66000000))) }
-            Icon(Icons.Rounded.Tv, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+            if (request != null) {
+                AsyncImage(model = request, contentDescription = series.seriesName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(3.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0xBB080B12))
+                        .padding(horizontal = 3.dp, vertical = 1.dp),
+                ) {
+                    Icon(Icons.Rounded.Tv, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(11.dp))
+                }
+            } else {
+                Icon(Icons.Rounded.Tv, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+            }
         }
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {

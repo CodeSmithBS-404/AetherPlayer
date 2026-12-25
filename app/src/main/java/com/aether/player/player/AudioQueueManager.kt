@@ -109,6 +109,8 @@ object AudioQueueManager {
         PlayerSessionHolder.updatePlaying(true)
         val engine = PlayerSessionHolder.getOrCreateEngine(context)
         if (!engine.isReady) engine.initialize((context.applicationContext as AetherApplication).latestSettings)
+        engine.resetVideoTrackAuto()
+        engine.ensureAudioFocus(true)
         engine.loadFile(track.contentUri, track.filePath, 0.0, requireSurface = false)
         AetherPlaybackService.startBackgroundPlay(context)
     }

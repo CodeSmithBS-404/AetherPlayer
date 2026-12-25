@@ -1,6 +1,5 @@
 package com.aether.player.ui.library
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,9 +18,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
@@ -49,11 +50,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
-import coil3.request.bitmapConfig
 import coil3.request.crossfade
-import coil3.video.videoFrameMillis
+import com.aether.player.AetherApplication
 import com.aether.player.core.model.FolderGroup
 import com.aether.player.core.model.VideoItem
 import com.aether.player.ui.theme.OledBorder
@@ -94,17 +95,23 @@ fun ContinueWatchingCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val thumbMs = remember(video.positionMs, video.durationMs) {
-        if (video.positionMs > 2000L) video.positionMs else (video.durationMs * 0.18).toLong().coerceAtLeast(3000L)
+    val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
+    val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
+
+    val thumbFile = remember(video.contentUri, video.dateModifiedSec, video.albumId, video.isAudioOnly, thumbVersion) {
+        if (video.isAudioOnly) {
+            thumbRepo.getCachedAlbumArt(video.albumId)
+        } else {
+            thumbRepo.getCachedVideoThumbnail(
+                contentUri = video.contentUri,
+                dateModifiedSec = video.dateModifiedSec,
+                durationMs = video.durationMs,
+                positionMs = video.positionMs,
+            )
+        }
     }
-    val request = remember(video.contentUri, thumbMs, video.isAudioOnly) {
-        ImageRequest.Builder(context)
-            .data(video.contentUri)
-            .size(400, 225)
-            .bitmapConfig(Bitmap.Config.RGB_565)
-            .crossfade(false)
-            .apply { if (!video.isAudioOnly) videoFrameMillis(thumbMs) }
-            .build()
+    val request = remember(thumbFile?.absolutePath) {
+        thumbFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
     }
 
     Column(
@@ -116,10 +123,10 @@ fun ContinueWatchingCard(
             .clickable(onClick = onClick),
     ) {
         Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(OledSurfaceHigh)) {
-            if (video.isAudioOnly) {
-                Icon(Icons.Rounded.MusicNote, video.title, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(42.dp).align(Alignment.Center))
-            } else {
+            if (request != null) {
                 AsyncImage(model = request, contentDescription = video.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            } else if (video.isAudioOnly) {
+                Icon(Icons.Rounded.MusicNote, video.title, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(42.dp).align(Alignment.Center))
             }
             Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(colors = listOf(Color.Transparent, Color(0xD9000000)), startY = 80f)))
             Row(modifier = Modifier.align(Alignment.TopStart).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -156,18 +163,20 @@ fun VideoListItem(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
+    val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
     var menuExpanded by remember { mutableStateOf(false) }
-    val thumbMs = remember(video.positionMs, video.durationMs) {
-        if (video.positionMs > 2000L) video.positionMs else (video.durationMs * 0.18).toLong().coerceAtLeast(3000L)
+
+    val thumbFile = remember(video.contentUri, video.dateModifiedSec, thumbVersion) {
+        thumbRepo.getCachedVideoThumbnail(
+            contentUri = video.contentUri,
+            dateModifiedSec = video.dateModifiedSec,
+            durationMs = video.durationMs,
+            positionMs = video.positionMs,
+        )
     }
-    val request = remember(video.contentUri, thumbMs) {
-        ImageRequest.Builder(context)
-            .data(video.contentUri)
-            .size(320, 180)
-            .bitmapConfig(Bitmap.Config.RGB_565)
-            .crossfade(false)
-            .videoFrameMillis(thumbMs)
-            .build()
+    val request = remember(thumbFile?.absolutePath) {
+        thumbFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
     }
 
     Row(
@@ -181,7 +190,9 @@ fun VideoListItem(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(modifier = Modifier.width(128.dp).aspectRatio(16f / 9f).clip(ThumbShape).background(OledSurfaceHigh)) {
-            AsyncImage(model = request, contentDescription = video.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            if (request != null) {
+                AsyncImage(model = request, contentDescription = video.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
             Box(
                 modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xCC000000)).padding(horizontal = 5.dp, vertical = 1.dp),
             ) {
@@ -229,19 +240,22 @@ fun VideoPosterGridCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
+    val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
     var menuExpanded by remember { mutableStateOf(false) }
-    val thumbMs = remember(video.positionMs, video.durationMs) {
-        if (video.positionMs > 2000L) video.positionMs else (video.durationMs * 0.18).toLong().coerceAtLeast(3000L)
+
+    val thumbFile = remember(video.contentUri, video.dateModifiedSec, thumbVersion) {
+        thumbRepo.getCachedVideoThumbnail(
+            contentUri = video.contentUri,
+            dateModifiedSec = video.dateModifiedSec,
+            durationMs = video.durationMs,
+            positionMs = video.positionMs,
+        )
     }
-    val request = remember(video.contentUri, thumbMs) {
-        ImageRequest.Builder(context)
-            .data(video.contentUri)
-            .size(320, 180)
-            .bitmapConfig(Bitmap.Config.RGB_565)
-            .crossfade(false)
-            .videoFrameMillis(thumbMs)
-            .build()
+    val request = remember(thumbFile?.absolutePath) {
+        thumbFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
     }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -251,7 +265,9 @@ fun VideoPosterGridCard(
             .clickable(onClick = onClick),
     ) {
         Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 10f).background(OledSurfaceHigh)) {
-            AsyncImage(model = request, contentDescription = video.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            if (request != null) {
+                AsyncImage(model = request, contentDescription = video.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
             if (video.resolutionBadge.isNotEmpty()) {
                 MetadataBadge(video.resolutionBadge, accent = video.is4K, modifier = Modifier.align(Alignment.TopStart).padding(6.dp))
             }
@@ -289,12 +305,27 @@ fun VideoPosterGridCard(
 
 @Composable
 fun MusicListItem(track: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
+    val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
+
+    val artFile = remember(track.albumId, thumbVersion) {
+        thumbRepo.getCachedAlbumArt(track.albumId)
+    }
+    val request = remember(artFile?.absolutePath) {
+        artFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
+    }
+
     Row(
         modifier = modifier.fillMaxWidth().clip(CardShape).background(OledSurfaceContainer).border(0.5.dp, OledBorder, CardShape).clickable(onClick = onClick).padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(modifier = Modifier.size(48.dp).clip(FolderThumbShape).background(OledSurfaceHigh), contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+            if (request != null) {
+                AsyncImage(model = request, contentDescription = track.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            } else {
+                Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+            }
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -310,25 +341,99 @@ fun MusicListItem(track: VideoItem, onClick: () -> Unit, modifier: Modifier = Mo
 }
 
 @Composable
-fun FolderListItem(folder: FolderGroup, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun MusicGroupListItem(
+    title: String,
+    subtitle: String,
+    albumId: Long = 0L,
+    isArtist: Boolean = false,
+    isFolder: Boolean = false,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
-    val request = remember(folder.previewUri) {
-        folder.previewUri?.let { uri ->
-            ImageRequest.Builder(context).data(uri).size(160, 160).bitmapConfig(Bitmap.Config.RGB_565).crossfade(false).videoFrameMillis(5000L).build()
+    val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
+    val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
+    val artFile = remember(albumId, thumbVersion) {
+        if (albumId > 0L) thumbRepo.getCachedAlbumArt(albumId) else null
+    }
+    val request = remember(artFile?.absolutePath) {
+        artFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(CardShape)
+            .background(OledSurfaceContainer)
+            .border(0.5.dp, OledBorder, CardShape)
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier.size(50.dp).clip(if (isArtist) CircleShape else FolderThumbShape).background(OledSurfaceHigh),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (request != null) {
+                AsyncImage(model = request, contentDescription = title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            } else {
+                Icon(
+                    when {
+                        isArtist -> Icons.Rounded.Person
+                        isFolder -> Icons.Rounded.Folder
+                        else -> Icons.Rounded.Album
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(2.dp))
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
+}
+
+@Composable
+fun FolderListItem(folder: FolderGroup, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
+    val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
+
+    val thumbFile = remember(folder.previewUri, folder.newestDateSec, thumbVersion) {
+        val uri = folder.previewUri ?: return@remember null
+        thumbRepo.peekVideoThumbnail(uri) ?: thumbRepo.getCachedVideoThumbnail(uri, 0L, 10_000L, 0L)
+    }
+    val request = remember(thumbFile?.absolutePath) {
+        thumbFile?.let { ImageRequest.Builder(context).data(it).crossfade(false).build() }
+    }
+
     Row(
         modifier = modifier.fillMaxWidth().clip(CardShape).background(OledSurfaceContainer).border(0.5.dp, OledBorder, CardShape).clickable(onClick = onClick).padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(modifier = Modifier.size(56.dp).clip(FolderThumbShape).background(OledSurfaceHigh), contentAlignment = Alignment.Center) {
+        // Clean cached preview thumbnail with NO giant cyan folder icon in the center
+        Box(modifier = Modifier.width(84.dp).aspectRatio(16f / 10f).clip(FolderThumbShape).background(OledSurfaceHigh)) {
             if (request != null) {
                 AsyncImage(model = request, contentDescription = folder.folderName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                Box(modifier = Modifier.fillMaxSize().background(Color(0x66000000)))
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xBB080B12))
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                ) {
+                    Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
+                }
+            } else {
+                Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp).align(Alignment.Center))
             }
-            Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
         }
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(folder.folderName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(3.dp))

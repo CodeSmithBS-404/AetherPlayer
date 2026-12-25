@@ -343,6 +343,9 @@ fun SettingsScreen(
                     SettingsSwitch("Intro / Outro Skip Chip", "Auto-detect OP/ED/Intro MKV chapters", settings.autoSkipIntroHint) {
                         scope.launch { prefs.setAutoSkipIntroHint(it) }
                     }
+                    SettingsSwitch("Ambient Mode (Edge Glow)", "Optional subtle glow behind letterboxed video (off for OLED black)", settings.ambientModeEnabled) {
+                        scope.launch { prefs.setAmbientModeEnabled(it) }
+                    }
                 }
             }
 
@@ -372,7 +375,7 @@ fun SettingsScreen(
             // Audio & Bluetooth Lip-Sync Profiles
             item {
                 SettingsSection("Studio Audio DSP & Bluetooth Lip-Sync") {
-                    Text("Studio DSP Preset (SoX 20-bit + Brickwall Limiter)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Text("Studio DSP Preset (Pure Direct default · auto-protected)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(com.aether.player.core.model.AudioDspPreset.entries) { preset ->
                             FilterChip(

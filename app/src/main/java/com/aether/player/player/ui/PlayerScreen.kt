@@ -11,21 +11,39 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.graphics.drawable.Icon
 import android.media.AudioManager
-import android.os.Build
 import android.util.Rational
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BrightnessHigh
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,6 +58,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -64,6 +84,9 @@ import com.aether.player.core.model.ScreenLockMode
 import com.aether.player.core.util.Formatters
 import com.aether.player.player.PlayerViewModel
 import com.aether.player.ui.theme.OledBlack
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlin.math.abs
 
 private const val ACTION_PIP_PLAY_PAUSE = "com.aether.player.PIP_PLAY_PAUSE"
@@ -76,6 +99,7 @@ fun PlayerScreen(
     uri: String,
     title: String?,
     isVault: Boolean = false,
+    volumeKeyEvents: SharedFlow<Int>? = null,
     onBack: () -> Unit,
     onGoHome: () -> Unit = onBack,
     viewModel: PlayerViewModel = viewModel(),
@@ -89,14 +113,23 @@ fun PlayerScreen(
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val maxSysVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
 
-    var brightnessLevel by remember { mutableFloatStateOf(0.5f) }
-    var gestureHudText by remember { mutableStateOf<String?>(null) }
-    var doubleTapStackSide by remember { mutableIntStateOf(0) }
+    var brightnessLevel by remember { mutableFloatStateOf(0.55f) }
+    var showBrightnessBar by remember { mutableStateOf(false) }
+    var lastBrightnessEventAt by remember { mutableLongStateOf(0L) }
+
+    var volumeDisplayPercent by remember {
+        val sys = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        mutableIntStateOf((sys * 100) / maxSysVolume)
+    }
+    var showVolumeBar by remember { mutableStateOf(false) }
+    var lastVolumeEventAt by remember { mutableLongStateOf(0L) }
+
+    var scrubHudText by remember { mutableStateOf<String?>(null) }
+    var doubleTapSide by remember { mutableIntStateOf(0) }
     var doubleTapStackSec by remember { mutableIntStateOf(0) }
     var lastDoubleTapAt by remember { mutableLongStateOf(0L) }
     var isInPipMode by remember { mutableStateOf(false) }
 
-    // Strict 28dp edge dead-zone so Android system Back swipe never triggers scrubbing/brightness
     val edgeRejectPx = with(density) { 28.dp.toPx() }
 
     val subPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { pickedUri ->
@@ -108,6 +141,45 @@ fun PlayerScreen(
 
     LaunchedEffect(mediaKey, uri) {
         viewModel.loadMedia(mediaKey = mediaKey, uri = uri, titleOverride = title, isVault = isVault)
+    }
+
+    // Physical Volume Up / Down hardware keys update system volume / boost and show right-side vertical capsule
+    LaunchedEffect(volumeKeyEvents, state.settings.volumeBoostEnabled) {
+        (volumeKeyEvents ?: emptyFlow()).collect { dir ->
+            val maxCombined = if (state.settings.volumeBoostEnabled) 200 else 100
+            val curSys = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val curBoost = state.boostVolumePercent
+            val curTotal = if (curSys >= maxSysVolume && curBoost > 100) curBoost else ((curSys * 100) / maxSysVolume)
+            val step = if (curTotal >= 100 && dir > 0) 10 else if (curTotal > 100 && dir < 0) 10 else (100 / maxSysVolume).coerceAtLeast(6)
+            val next = (curTotal + dir * step).coerceIn(0, maxCombined)
+
+            if (next <= 100) {
+                val targetSys = ((next * maxSysVolume) / 100f).toInt().coerceIn(0, maxSysVolume)
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetSys, 0)
+                viewModel.setBoostVolumePercent(100)
+                volumeDisplayPercent = (targetSys * 100) / maxSysVolume
+            } else {
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxSysVolume, 0)
+                viewModel.setBoostVolumePercent(next)
+                volumeDisplayPercent = next
+            }
+            showVolumeBar = true
+            lastVolumeEventAt = System.currentTimeMillis()
+        }
+    }
+
+    LaunchedEffect(lastVolumeEventAt) {
+        if (lastVolumeEventAt > 0L) {
+            delay(1500L)
+            if (System.currentTimeMillis() - lastVolumeEventAt >= 1450L) showVolumeBar = false
+        }
+    }
+
+    LaunchedEffect(lastBrightnessEventAt) {
+        if (lastBrightnessEventAt > 0L) {
+            delay(1500L)
+            if (System.currentTimeMillis() - lastBrightnessEventAt >= 1450L) showBrightnessBar = false
+        }
     }
 
     LaunchedEffect(state.requestedOrientationDecision) {
@@ -161,13 +233,11 @@ fun PlayerScreen(
             PendingIntent.getBroadcast(act, 1, Intent(ACTION_PIP_PLAY_PAUSE).setPackage(act.packageName), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE),
         )
         val rewindAction = RemoteAction(
-            Icon.createWithResource(act, android.R.drawable.ic_media_rew),
-            "Back 10s", "Back 10s",
+            Icon.createWithResource(act, android.R.drawable.ic_media_rew), "Back 10s", "Back 10s",
             PendingIntent.getBroadcast(act, 2, Intent(ACTION_PIP_REWIND).setPackage(act.packageName), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE),
         )
         val forwardAction = RemoteAction(
-            Icon.createWithResource(act, android.R.drawable.ic_media_ff),
-            "Forward 10s", "Forward 10s",
+            Icon.createWithResource(act, android.R.drawable.ic_media_ff), "Forward 10s", "Forward 10s",
             PendingIntent.getBroadcast(act, 3, Intent(ACTION_PIP_FORWARD).setPackage(act.packageName), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE),
         )
         val params = PictureInPictureParams.Builder().setAspectRatio(aspect).setActions(listOf(rewindAction, playPauseAction, forwardAction)).build()
@@ -224,11 +294,10 @@ fun PlayerScreen(
                         val side = if (isLeft) -1 else 1
                         val now = System.currentTimeMillis()
                         val step = state.settings.doubleTapSeekSec
-                        if (side == doubleTapStackSide && now - lastDoubleTapAt < 1200L) doubleTapStackSec += step
-                        else { doubleTapStackSide = side; doubleTapStackSec = step }
+                        if (side == doubleTapSide && now - lastDoubleTapAt < 1100L) doubleTapStackSec += step
+                        else { doubleTapSide = side; doubleTapStackSec = step }
                         lastDoubleTapAt = now
                         viewModel.seekBy(side * step.toDouble())
-                        gestureHudText = if (isLeft) "« -${doubleTapStackSec}s" else "+${doubleTapStackSec}s »"
                     },
                     onLongPress = { viewModel.startHoldSpeed() },
                     onPress = { tryAwaitRelease(); viewModel.endHoldSpeed() },
@@ -245,11 +314,12 @@ fun PlayerScreen(
                     val startX = down.position.x
                     val startY = down.position.y
                     val startBrightness = brightnessLevel
-                    val startCombinedVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxSysVolume +
-                        (state.boostVolumePercent - 100).coerceAtLeast(0) / 100f
+                    val startSysNorm = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxSysVolume
+                    val startCombinedVol = startSysNorm + (state.boostVolumePercent - 100).coerceAtLeast(0) / 100f
                     val startPosSec = viewModel.engine.getPositionSeconds()
                     var pendingScrubSec: Double? = null
                     var zoomAccum = state.zoomScale
+                    var pinchToFillAnnounced = false
                     val slop = viewConfiguration.touchSlop
 
                     while (true) {
@@ -263,7 +333,11 @@ fun PlayerScreen(
                             if (abs(zoomChange - 1f) > 0.005f) {
                                 zoomAccum = (zoomAccum * zoomChange).coerceIn(0.5f, 4.0f)
                                 viewModel.setZoomScale(zoomAccum)
-                                gestureHudText = "Zoom ${(zoomAccum * 100).toInt()}%"
+                                if (!pinchToFillAnnounced) {
+                                    pinchToFillAnnounced = true
+                                    viewModel.showToast(if (zoomAccum > 1.05f) "Zoomed to fill" else "Original")
+                                }
+                                scrubHudText = "Zoom ${(zoomAccum * 100).toInt()}%"
                             }
                             pressed.forEach { it.consume() }
                             continue
@@ -279,23 +353,26 @@ fun PlayerScreen(
                             1 -> {
                                 val next = (startBrightness + dy / (height * 0.7f)).coerceIn(-0.45f, 1.0f)
                                 brightnessLevel = next
-                                val pct = (((next + 0.45f) / 1.45f) * 100).toInt()
-                                gestureHudText = if (next < 0f) "Night Dim $pct%" else "Brightness ${(next * 100).toInt()}%"
+                                showBrightnessBar = true
+                                lastBrightnessEventAt = System.currentTimeMillis()
                                 change.consume()
                             }
                             2 -> {
                                 val maxCombined = if (state.settings.volumeBoostEnabled) 2.0f else 1.0f
                                 val next = (startCombinedVol + (dy / (height * 0.7f)) * maxCombined).coerceIn(0f, maxCombined)
                                 if (next <= 1.0f) {
-                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (next * maxSysVolume).toInt().coerceIn(0, maxSysVolume), 0)
+                                    val targetSys = (next * maxSysVolume).toInt().coerceIn(0, maxSysVolume)
+                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetSys, 0)
                                     viewModel.setBoostVolumePercent(100)
-                                    gestureHudText = "Volume ${(next * 100).toInt()}%"
+                                    volumeDisplayPercent = (next * 100).toInt().coerceIn(0, 100)
                                 } else {
                                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxSysVolume, 0)
                                     val boostPct = (next * 100).toInt().coerceIn(100, 200)
                                     viewModel.setBoostVolumePercent(boostPct)
-                                    gestureHudText = "Boost $boostPct%"
+                                    volumeDisplayPercent = boostPct
                                 }
+                                showVolumeBar = true
+                                lastVolumeEventAt = System.currentTimeMillis()
                                 change.consume()
                             }
                             3 -> {
@@ -303,30 +380,45 @@ fun PlayerScreen(
                                 val dur = state.durationSec.coerceAtLeast(1.0)
                                 val target = (startPosSec + deltaSec).coerceIn(0.0, dur)
                                 pendingScrubSec = target
-                                // Instant keyframe scrub during drag, exact on release!
                                 viewModel.seekFastKeyframe(target)
                                 val sign = if (deltaSec >= 0) "+" else "-"
-                                gestureHudText = "${Formatters.formatDurationSeconds(target)} ($sign${Formatters.formatDurationSeconds(abs(deltaSec))})"
+                                scrubHudText = "${Formatters.formatDurationSeconds(target)} ($sign${Formatters.formatDurationSeconds(abs(deltaSec))})"
                                 change.consume()
                             }
                         }
                     }
                     pendingScrubSec?.let { viewModel.seekTo(it) }
-                    if (mode != 0) gestureHudText = null
+                    if (mode == 3 || mode == 4) scrubHudText = null
                 }
             }
     } else {
         Modifier.pointerInput(Unit) { detectTapGestures(onTap = { viewModel.toggleHud() }) }
     }
 
-    LaunchedEffect(gestureHudText, lastDoubleTapAt) {
-        if (gestureHudText != null && doubleTapStackSec > 0 && System.currentTimeMillis() - lastDoubleTapAt < 100L) {
-            kotlinx.coroutines.delay(900L)
-            if (System.currentTimeMillis() - lastDoubleTapAt >= 850L) { gestureHudText = null; doubleTapStackSec = 0 }
+    LaunchedEffect(lastDoubleTapAt) {
+        if (lastDoubleTapAt > 0L) {
+            delay(850L)
+            if (System.currentTimeMillis() - lastDoubleTapAt >= 800L) {
+                doubleTapSide = 0
+                doubleTapStackSec = 0
+            }
         }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(OledBlack).then(gestureModifier)) {
+        // Optional subtle Ambient Mode glow behind letterboxed videos (off by default to keep True OLED black)
+        if (state.settings.ambientModeEnabled) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), OledBlack),
+                        ),
+                    ),
+            )
+        }
+
         AndroidView(
             factory = { ctx ->
                 SurfaceView(ctx).apply {
@@ -354,6 +446,40 @@ fun PlayerScreen(
             Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = dimAlpha)))
         }
 
+        // Animated Double-Tap Seek Ripples (Left / Right curved zones)
+        AnimatedVisibility(
+            visible = doubleTapSide == -1,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.CenterStart).fillMaxWidth(0.38f).fillMaxHeight(),
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(topEnd = 180.dp, bottomEnd = 180.dp)).background(Color(0x55000000)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Rounded.FastRewind, null, tint = Color.White, modifier = Modifier.size(32.dp))
+                    Text("« ${doubleTapStackSec}s", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+            }
+        }
+        AnimatedVisibility(
+            visible = doubleTapSide == 1,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.CenterEnd).fillMaxWidth(0.38f).fillMaxHeight(),
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(topStart = 180.dp, bottomStart = 180.dp)).background(Color(0x55000000)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Rounded.FastForward, null, tint = Color.White, modifier = Modifier.size(32.dp))
+                    Text("${doubleTapStackSec}s »", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+            }
+        }
+
         if (!isInPipMode) {
             PlayerHud(
                 state = state,
@@ -364,8 +490,9 @@ fun PlayerScreen(
                 onSeekTo = viewModel::seekTo,
                 onSeekFast = viewModel::seekFastKeyframe,
                 onSeekBy = viewModel::seekBy,
+                onPrevChapter = { viewModel.skipChapterBy(-1) },
+                onNextChapter = { viewModel.skipChapterBy(1) },
                 onEnterBackgroundPlay = {
-                    // MX Player flow: promote service + vid=no, then return smoothly to Library Mini-Player!
                     viewModel.enterManualBackgroundPlay()
                     onBack()
                 },
@@ -400,7 +527,7 @@ fun PlayerScreen(
                 onSetSleepMinutes = viewModel::setSleepTimerMinutes,
                 onToggleSleepEnd = viewModel::toggleSleepAtEndOfVideo,
                 onSetLockMode = viewModel::setScreenLockMode,
-                onResetZoom = { viewModel.setZoomScale(1.0f) },
+                onResetZoom = { viewModel.setZoomScale(1.0f); viewModel.showToast("Original") },
                 onSkipIntro = viewModel::skipActiveChapterPrompt,
                 onPlayUpNext = viewModel::playUpNextNow,
                 onDismissUpNext = viewModel::dismissUpNext,
@@ -409,10 +536,45 @@ fun PlayerScreen(
             )
         }
 
-        gestureHudText?.let { readout ->
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        // --- LEFT-SIDE Floating Vertical Brightness Capsule Slider (NEVER overlaps center!) ---
+        AnimatedVisibility(
+            visible = showBrightnessBar && !isInPipMode,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.CenterStart).padding(start = 24.dp),
+        ) {
+            val pct = (((brightnessLevel + 0.45f) / 1.45f) * 100).toInt().coerceIn(0, 100)
+            VerticalCapsuleSlider(
+                fraction = pct / 100f,
+                percentText = "$pct%",
+                fillColor = MaterialTheme.colorScheme.primary,
+                icon = Icons.Rounded.BrightnessHigh,
+            )
+        }
+
+        // --- RIGHT-SIDE Floating Vertical Volume / Boost Capsule Slider (Cyan 0-100%, Amber 101-200%!) ---
+        AnimatedVisibility(
+            visible = showVolumeBar && !isInPipMode,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 24.dp),
+        ) {
+            val isBoost = volumeDisplayPercent > 100
+            val barColor = if (isBoost) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary
+            val icon = if (volumeDisplayPercent == 0) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp
+            VerticalCapsuleSlider(
+                fraction = (volumeDisplayPercent / 200f).coerceIn(0f, 1f),
+                percentText = "$volumeDisplayPercent%",
+                fillColor = barColor,
+                icon = icon,
+            )
+        }
+
+        // Center pill strictly for horizontal scrubbing / pinch zoom readouts
+        scrubHudText?.let { readout ->
+            Box(modifier = Modifier.fillMaxSize().padding(bottom = 128.dp), contentAlignment = Alignment.BottomCenter) {
                 GlassPill {
-                    Text(readout, style = MaterialTheme.typography.titleLarge.copy(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp), modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
+                    Text(readout, style = MaterialTheme.typography.titleMedium.copy(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp), modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
                 }
             }
         }
@@ -422,5 +584,43 @@ fun PlayerScreen(
                 Text(message, style = MaterialTheme.typography.titleMedium.copy(color = Color(0xFFFF8A80)), textAlign = TextAlign.Center)
             }
         }
+    }
+}
+
+@Composable
+private fun VerticalCapsuleSlider(
+    fraction: Float,
+    percentText: String,
+    fillColor: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+) {
+    Column(
+        modifier = Modifier
+            .width(48.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0xCC0B0F19))
+            .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(24.dp))
+            .padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(icon, null, tint = fillColor, modifier = Modifier.size(20.dp))
+        Box(
+            modifier = Modifier
+                .width(6.dp)
+                .height(110.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color(0x33FFFFFF)),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(fraction.coerceIn(0f, 1f))
+                    .clip(RoundedCornerShape(50))
+                    .background(fillColor),
+            )
+        }
+        Text(percentText, style = MaterialTheme.typography.labelSmall.copy(color = fillColor, fontSize = 10.sp, fontWeight = FontWeight.Bold))
     }
 }

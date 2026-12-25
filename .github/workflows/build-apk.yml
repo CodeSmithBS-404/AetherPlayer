@@ -71,12 +71,13 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk AetherPlayer-release.apk
           ls -lh AetherPlayer-release.apk
 
-      - name: Publish R8 Release APK via native gh CLI
+      - name: Publish Versioned Release APK via native gh CLI
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))
-          VERSION_NAME="3.0.${GITHUB_RUN_NUMBER}"
+          VERSION_NAME="2.1.${GITHUB_RUN_NUMBER}"
+          TAG="v${VERSION_NAME}"
           COMMIT_MSG="$(git log -1 --pretty=%B)"
           NOTES="vName:${VERSION_NAME} | vCode:${VERSION_CODE}
 
@@ -90,16 +91,17 @@ jobs:
           Uses canonical package \`com.codesmith.aetherplayer\` with consistent signing so newer builds update directly over older ones without duplicates.
           Full R8 shrinking + resource shrinking enabled across \`arm64-v8a\`, \`armeabi-v7a\`, and \`x86_64\` (Android 8.0 / API 26+, 16 KB page-size compliant)."
 
-          if gh release view latest-release >/dev/null 2>&1; then
-            gh release upload latest-release AetherPlayer-release.apk --clobber
-            gh release edit latest-release \
-              --title "AetherPlayer v${VERSION_NAME} — Latest Release (R8)" \
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" AetherPlayer-release.apk --clobber
+            gh release edit "$TAG" \
+              --title "AetherPlayer ${TAG}" \
               --notes "$NOTES" \
               --latest
           else
-            gh release create latest-release AetherPlayer-release.apk \
-              --title "AetherPlayer v${VERSION_NAME} — Latest Release (R8)" \
+            gh release create "$TAG" AetherPlayer-release.apk \
+              --title "AetherPlayer ${TAG}" \
               --latest \
+              --target main \
               --notes "$NOTES"
           fi
 

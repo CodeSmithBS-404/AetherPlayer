@@ -3,12 +3,13 @@ package com.aether.player.player
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import android.util.Log
 import android.view.Surface
 import com.aether.player.core.model.AbLoopState
 import com.aether.player.core.model.AppSettings
@@ -50,13 +51,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ln
 
 /**
- * Service-owned, zero-latency, thread-safe wrapper around [MPVLib]:
- * - Persistent GPU shader disk cache (`cacheDir/mpv_shader_cache`)
- * - Asynchronous GPU uploads (`opengl-pbo=yes`), `framedrop=vo`, `video-sync=audio`, `initial-audio-sync=yes`
- * - High-precision scaling (`spline36` / `ewa_lanczossharp`, `dscale=mitchell`, `cscale=spline36`, `sigmoid-upscaling=yes`)
- * - Real-time GPU AI/ML shader chains (`FSRCNNX`, `KrigBilateral`, `FSR`, `CAS`, `Anime4K`) with A/B Compare bypass
- * - Audiophile hardware audio pipeline (`SoX precision=20`, native rate/buffer, `AudioDspBuilder` filtergraph)
- * - True zero-video background play (`vid=no` + surface detach, seamless clock-locked resume)
+ * Guaranteed-reliable, instant-start, thread-safe wrapper around [MPVLib]:
+ * - **Zero Silent Videos:** `ao=audiotrack,opensles`, `aid=auto`, `mute=no`, `volume=100`,
+ *   `volume-max=200`, `af=""` (empty chain by default), NO `soxr`/`bs2b`/forced sample rate!
+ * - **Self-Validating DSP:** Any `af` update that throws/fails immediately resets `af=""`.
+ * - **Instant Frame 1:** Defaults to `vo=gpu` + `hwdec=mediacodec,mediacodec-copy` + `glsl-shaders=""`
+ *   so videos start in <150 ms; only promotes to `vo=gpu-next` + shaders when AI Upscale is enabled.
+ * - **Exact Seeking:** `seek <sec> absolute+keyframes` during drag, `seek <sec> absolute+exact` on release.
  */
 class MpvPlayerEngine(context: Context) : AutoCloseable {
 
@@ -75,13 +76,16 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     private var zeroVideoModeActive = false
     private var savedVideoTrackId: Int? = null
 
-    private var currentQualityMode: VideoQualityMode = VideoQualityMode.QUALITY
-    private var currentUpscalePreset: UpscalePreset = UpscalePreset.AI_BALANCED_HD
-    private var lastAppliedEffectivePreset: UpscalePreset = UpscalePreset.AI_BALANCED_HD
+    private var currentQualityMode: VideoQualityMode = VideoQualityMode.BATTERY_SAVER
+    private var currentUpscalePreset: UpscalePreset = UpscalePreset.OFF
+    private var lastAppliedEffectivePreset: UpscalePreset = UpscalePreset.OFF
     private var shaderBypassForCompare: Boolean = false
     private var currentBoostVolume: Int = 100
     private var currentAudioEq: AudioEqState = AudioEqState()
     private var activeRenderProfile: String = "auto"
+
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var directFocusRequest: AudioFocusRequest? = null
 
     val isReady: Boolean get() = isInitializedFlag.get() && !isDestroyedFlag.get() && mpv != null
     val isInZeroVideoMode: Boolean get() = zeroVideoModeActive
@@ -94,6 +98,23 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         return runCatching { block(instance) }.getOrNull()
     }
 
+    /** Ensures Android AudioFocus is granted (`USAGE_MEDIA`) before playback unpauses. */
+    fun ensureAudioFocus(isMusic: Boolean) {
+        val mgr = audioManager ?: return
+        runCatching {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(if (isMusic) AudioAttributes.CONTENT_TYPE_MUSIC else AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setWillPauseWhenDucked(false)
+                .build()
+            directFocusRequest = req
+            mgr.requestAudioFocus(req)
+        }
+    }
+
     fun initialize(settings: AppSettings = AppSettings()): Boolean = synchronized(lifecycleLock) {
         if (isInitializedFlag.get() && !isDestroyedFlag.get() && mpv != null) return@synchronized true
         isDestroyedFlag.set(false)
@@ -101,53 +122,39 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
 
         instance.setLogcatLevel(MPVLib.MpvLogLevel.MPV_LOG_LEVEL_WARN)
 
-        // Persistent GPU shader disk cache (<5 ms warm launch!)
-        val shaderCacheDir = File(appContext.cacheDir, "mpv_shader_cache").apply { mkdirs() }
+        // Persistent GPU shader cache in filesDir (never wiped on low storage)
+        val shaderCacheDir = File(appContext.filesDir, "mpv_shader_cache").apply { mkdirs() }
         instance.setOptionString("gpu-shader-cache", "yes")
         instance.setOptionString("gpu-shader-cache-dir", shaderCacheDir.absolutePath)
 
-        // Zero-latency render pipeline & smart fallback profile
+        // Instant Frame-1 default: vo=gpu + hwdec=mediacodec,mediacodec-copy + zero shaders!
         activeRenderProfile = settings.renderProfile
-        val useSafeFallback = settings.renderProfile == "gpu_copy_fallback"
-        currentUpscalePreset = settings.upscalePreset
-        currentQualityMode = if (!useSafeFallback &&
+        val useGpuNext = settings.renderProfile != "gpu_copy_fallback" &&
             (settings.upscalePreset != UpscalePreset.OFF || settings.videoQualityMode == VideoQualityMode.QUALITY)
-        ) {
-            VideoQualityMode.QUALITY
-        } else {
-            VideoQualityMode.BATTERY_SAVER
-        }
-        val voName = if (currentQualityMode == VideoQualityMode.QUALITY) "gpu-next" else "gpu"
+        currentUpscalePreset = settings.upscalePreset
+        currentQualityMode = if (useGpuNext) VideoQualityMode.QUALITY else VideoQualityMode.BATTERY_SAVER
+        val voName = if (useGpuNext) "gpu-next" else "gpu"
+
         instance.setOptionString("vo", voName)
         instance.setOptionString("gpu-context", "android")
         instance.setOptionString("opengl-es", "yes")
         instance.setOptionString("opengl-pbo", "yes")
         instance.setOptionString("framedrop", "vo")
-
-        val hwdecValue = if (useSafeFallback) "mediacodec-copy" else settings.hwdecMode.mpvValue
-        instance.setOptionString("hwdec", hwdecValue)
+        instance.setOptionString("hwdec", if (settings.renderProfile == "gpu_copy_fallback") "mediacodec-copy" else settings.hwdecMode.mpvValue)
         instance.setOptionString("hwdec-codecs", "all")
         instance.setOptionString("force-window", "yes")
         instance.setOptionString("keep-open", "yes")
         instance.setOptionString("config", "no")
         instance.setOptionString("ytdl", "no")
         instance.setOptionString("save-position-on-quit", "no")
-
-        // Fast local demuxer probing for instant Frame 1 startup
         instance.setOptionString("demuxer-lavf-analyzeduration", "0.5")
         instance.setOptionString("demuxer-lavf-probesize", "2097152")
 
-        // High-precision native scaling defaults (eliminates blurry bilinear!)
-        instance.setOptionString("scale", "spline36")
-        instance.setOptionString("dscale", "mitchell")
-        instance.setOptionString("cscale", "spline36")
-        instance.setOptionString("correct-downscaling", "yes")
-        instance.setOptionString("linear-downscaling", "yes")
-        instance.setOptionString("sigmoid-upscaling", "yes")
-        instance.setOptionString("dither-depth", "auto")
-
-        // HDR10 / HLG / Dolby Vision tone-mapping
-        if (currentQualityMode == VideoQualityMode.QUALITY) {
+        // Scaling defaults
+        if (useGpuNext) {
+            instance.setOptionString("scale", "spline36")
+            instance.setOptionString("dscale", "mitchell")
+            instance.setOptionString("cscale", "spline36")
             instance.setOptionString("tone-mapping", "bt.2446a")
             instance.setOptionString("gamut-mapping-mode", "perceptual")
             instance.setOptionString("hdr-compute-peak", "auto")
@@ -158,21 +165,17 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
             instance.setOptionString("deband-threshold", "35")
         }
 
-        // Audiophile low-latency hardware pipeline + SoX 20-bit resampler
+        // GUARANTEED CLEAN ANDROID AUDIO BASELINE (zero soxr, zero bs2b, zero forced rate, empty af!)
         instance.setOptionString("ao", settings.audioOutputMode.mpvValue)
+        instance.setOptionString("aid", "auto")
+        instance.setOptionString("mute", "no")
+        instance.setOptionString("volume", "100")
+        instance.setOptionString("volume-max", "200")
+        instance.setOptionString("af", "")
+        instance.setOptionString("audio-channels", "stereo")
+        instance.setOptionString("audio-pitch-correction", "yes")
         instance.setOptionString("video-sync", "audio")
         instance.setOptionString("initial-audio-sync", "yes")
-        instance.setOptionString("audio-pitch-correction", "yes")
-        instance.setOptionString("audio-fallback-to-null", "yes")
-        instance.setOptionString("audio-buffer", "0.1")
-        instance.setOptionString("audio-swresample-o", "resampler=soxr:precision=20")
-        instance.setOptionString("audio-channels", "stereo")
-        instance.setOptionString("ad-lavc-downmix", "yes")
-        instance.setOptionString("audio-normalize-downmix", "no")
-        instance.setOptionString("volume-max", "200")
-        queryNativeSampleRate()?.let { rate ->
-            instance.setOptionString("audio-samplerate", rate.toString())
-        }
 
         // Smart RAM read-ahead cache
         val cacheMb = settings.networkCacheMb.coerceIn(16, 512)
@@ -191,8 +194,8 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         if (settings.subCharset != "auto") {
             instance.setOptionString("sub-codepage", settings.subCharset)
         }
-
         instance.setOptionString("tls-verify", "yes")
+
         instance.init()
 
         registerContentResolverProtocol(instance)
@@ -203,28 +206,15 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         mpv = instance
         isInitializedFlag.set(true)
 
-        // Apply initial DSP preset cleanly
-        currentAudioEq = AudioEqState(dspPreset = settings.audioDspPreset)
-        runCatching {
-            val af = AudioDspBuilder.buildLavfiChain(currentAudioEq, currentBoostVolume)
-            if (AudioDspBuilder.isValidFilterString(af)) {
-                instance.setPropertyString("af", af)
-            }
-        }
-
-        // Apply initial shader preset or custom shader
+        // Apply shaders ONLY when user explicitly opted in
         if (settings.customShaderEnabled && !settings.customShaderPath.isNullOrBlank()) {
             val file = File(settings.customShaderPath)
             if (file.isFile) {
                 runCatching { instance.command(arrayOf("change-list", "glsl-shaders", "set", file.absolutePath)) }
             }
-        } else {
-            val initialEffective = if (settings.upscalePreset == UpscalePreset.AI_AUTO) {
-                UpscalePreset.AI_BALANCED_HD
-            } else {
-                settings.upscalePreset
-            }
-            applyUpscalePresetSync(instance, initialEffective)
+        } else if (settings.upscalePreset != UpscalePreset.OFF) {
+            val effective = if (settings.upscalePreset == UpscalePreset.AI_AUTO) UpscalePreset.AI_BALANCED_HD else settings.upscalePreset
+            applyUpscalePresetSync(instance, effective)
         }
 
         pendingSurface?.takeIf { it.isValid }?.let { surface ->
@@ -233,10 +223,18 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         true
     }
 
-    /**
-     * Render Watchdog fallback: switches cleanly to `vo=gpu` + `hwdec=mediacodec-copy`
-     * when a device driver stalls on `gpu-next` or zero-copy `mediacodec`.
-     */
+    /** Clears any video track suppression (`vid=auto`) when switching from background video to another video or music. */
+    fun resetVideoTrackAuto() {
+        synchronized(lifecycleLock) {
+            zeroVideoModeActive = false
+            savedVideoTrackId = null
+        }
+        withLiveEngine {
+            it.setPropertyString("vid", "auto")
+            it.setPropertyString("mute", "no")
+        }
+    }
+
     fun fallbackToSafeGpuCopy() = synchronized(lifecycleLock) {
         val instance = if (isInitializedFlag.get() && !isDestroyedFlag.get()) mpv else null
         if (instance == null) return@synchronized
@@ -244,18 +242,11 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         currentQualityMode = VideoQualityMode.BATTERY_SAVER
         runCatching {
             instance.setPropertyString("hwdec", "mediacodec-copy")
-            if (surfaceAttached) {
-                instance.setPropertyString("vo", "gpu")
-            }
-            instance.setPropertyString("scale", "spline36")
-            instance.setPropertyString("cscale", "spline36")
+            if (surfaceAttached) instance.setPropertyString("vo", "gpu")
+            instance.command(arrayOf("change-list", "glsl-shaders", "clr", ""))
         }
     }
 
-    /**
-     * Toggles live A/B comparison bypass so users can see the instant sharpness difference
-     * of AI Super-Resolution shaders on screen.
-     */
     fun setShaderBypass(bypass: Boolean) = synchronized(lifecycleLock) {
         shaderBypassForCompare = bypass
         val instance = if (isInitializedFlag.get() && !isDestroyedFlag.get()) mpv else null
@@ -282,9 +273,6 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
                 UpscalePreset.OFF -> {
                     currentQualityMode = VideoQualityMode.BATTERY_SAVER
                     if (surfaceAttached) instance.setPropertyString("vo", "gpu")
-                    instance.setPropertyString("scale", "spline36")
-                    instance.setPropertyString("dscale", "mitchell")
-                    instance.setPropertyString("cscale", "spline36")
                     instance.setPropertyBoolean("deband", false)
                     instance.command(arrayOf("change-list", "glsl-shaders", "clr", ""))
                 }
@@ -296,9 +284,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
                     instance.setPropertyString("cscale", "spline36")
                     instance.setPropertyBoolean("deband", true)
                     val chain = ShaderAssets.chainFor(appContext, ShaderAssets.FSR, ShaderAssets.CAS)
-                    if (chain.isNotEmpty()) {
-                        instance.command(arrayOf("change-list", "glsl-shaders", "set", chain))
-                    }
+                    if (chain.isNotEmpty()) instance.command(arrayOf("change-list", "glsl-shaders", "set", chain))
                 }
                 UpscalePreset.AI_CINEMA -> {
                     currentQualityMode = if (safeVo == "gpu-next") VideoQualityMode.QUALITY else VideoQualityMode.BATTERY_SAVER
@@ -307,15 +293,8 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
                     instance.setPropertyString("dscale", "mitchell")
                     instance.setPropertyString("cscale", "ewa_lanczos")
                     instance.setPropertyBoolean("deband", true)
-                    val chain = ShaderAssets.chainFor(
-                        appContext,
-                        ShaderAssets.FSRCNNX,
-                        ShaderAssets.KRIG_BILATERAL,
-                        ShaderAssets.CAS,
-                    )
-                    if (chain.isNotEmpty()) {
-                        instance.command(arrayOf("change-list", "glsl-shaders", "set", chain))
-                    }
+                    val chain = ShaderAssets.chainFor(appContext, ShaderAssets.FSRCNNX, ShaderAssets.KRIG_BILATERAL, ShaderAssets.CAS)
+                    if (chain.isNotEmpty()) instance.command(arrayOf("change-list", "glsl-shaders", "set", chain))
                 }
                 UpscalePreset.AI_ANIME -> {
                     currentQualityMode = if (safeVo == "gpu-next") VideoQualityMode.QUALITY else VideoQualityMode.BATTERY_SAVER
@@ -324,38 +303,11 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
                     instance.setPropertyString("dscale", "mitchell")
                     instance.setPropertyString("cscale", "spline36")
                     instance.setPropertyBoolean("deband", true)
-                    val chain = ShaderAssets.chainFor(
-                        appContext,
-                        ShaderAssets.ANIME_RESTORE,
-                        ShaderAssets.ANIME_UPSCALE,
-                    )
-                    if (chain.isNotEmpty()) {
-                        instance.command(arrayOf("change-list", "glsl-shaders", "set", chain))
-                    }
+                    val chain = ShaderAssets.chainFor(appContext, ShaderAssets.ANIME_RESTORE, ShaderAssets.ANIME_UPSCALE)
+                    if (chain.isNotEmpty()) instance.command(arrayOf("change-list", "glsl-shaders", "set", chain))
                 }
                 UpscalePreset.AI_AUTO -> Unit
             }
-        }
-    }
-
-    private fun queryNativeSampleRate(): Int? {
-        return try {
-            val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            val raw = audioManager?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
-            raw?.toIntOrNull()?.takeIf { it in 8000..384000 }
-        } catch (e: Exception) {
-            Log.w(TAG, "Unable to query native sample rate", e)
-            null
-        }
-    }
-
-    fun queryNativeFramesPerBuffer(): Int? {
-        return try {
-            val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            val raw = audioManager?.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)
-            raw?.toIntOrNull()?.takeIf { it in 32..8192 }
-        } catch (_: Exception) {
-            null
         }
     }
 
@@ -385,16 +337,10 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
                 override fun size(): Long = try {
                     val statSize = pfd.statSize
                     if (statSize >= 0L) statSize else channel.size()
-                } catch (_: IOException) {
-                    -1L
-                }
+                } catch (_: IOException) { -1L }
 
                 override fun cancel() { cancelled = true }
-
-                override fun close() {
-                    runCatching { fis.close() }
-                    runCatching { pfd.close() }
-                }
+                override fun close() { runCatching { fis.close() }; runCatching { pfd.close() } }
             }
         }
     }
@@ -456,10 +402,6 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         runCatching { instance.detachSurface() }
     }
 
-    /**
-     * MX Player–style zero-video battery shutdown: saves active `vid`, sets `vid=no`,
-     * detaches GPU surface so audio continues uninterrupted with zero pause or stutter.
-     */
     fun enterZeroVideoMode() = synchronized(lifecycleLock) {
         if (!isInitializedFlag.get() || isDestroyedFlag.get()) return@synchronized
         val instance = mpv ?: return@synchronized
@@ -478,11 +420,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         val targetFps = if (enabled && fps in 15.0..144.0) fps.toFloat() else 0f
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                surface.setFrameRate(
-                    targetFps,
-                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
-                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
-                )
+                surface.setFrameRate(targetFps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS)
             } else {
                 surface.setFrameRate(targetFps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
             }
@@ -504,6 +442,8 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     private fun loadImmediate(targetUri: String, startSec: Double) {
         val instance = mpv ?: return
         runCatching {
+            instance.setPropertyString("mute", "no")
+            instance.setPropertyString("aid", "auto")
             if (startSec > 1.5) {
                 instance.command(arrayOf("loadfile", targetUri, "replace", "0", "start=$startSec"))
             } else {
@@ -515,9 +455,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     private fun resolvePlayableUri(uriString: String, filePathHint: String?): String {
         if (!filePathHint.isNullOrBlank()) {
             val file = File(filePathHint)
-            if (file.isFile && file.canRead()) {
-                return file.absolutePath
-            }
+            if (file.isFile && file.canRead()) return file.absolutePath
         }
         return when {
             uriString.startsWith("content://") -> {
@@ -541,6 +479,9 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     fun videoFpsFlow(): Flow<Double?> = mpv?.doublePropertyFlow("container-fps") ?: emptyFlow()
     fun trackListFlow(): Flow<MpvNode> = mpv?.nodePropertyFlow("track-list") ?: emptyFlow()
     fun chapterListFlow(): Flow<MpvNode> = mpv?.nodePropertyFlow("chapter-list") ?: emptyFlow()
+    fun currentChapterFlow(): Flow<Long?> = mpv?.nodePropertyFlow("chapter")?.let { flow ->
+        kotlinx.coroutines.flow.flow { flow.collect { emit(it.long) } }
+    } ?: emptyFlow()
     fun bufferingFlow(): Flow<Boolean?> = mpv?.booleanPropertyFlow("paused-for-cache") ?: emptyFlow()
     fun videoWidthFlow(): Flow<Long?> = mpv?.nodePropertyFlow("width")?.let { flow ->
         kotlinx.coroutines.flow.flow { flow.collect { emit(it.long) } }
@@ -551,18 +492,30 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
 
     // --- Playback Controls ---
 
-    suspend fun togglePlayPause() { withLiveEngine { it.commandAsync(MpvNode.command("cycle", "pause")) } }
-    suspend fun setPaused(paused: Boolean) { withLiveEngine { it.setPropertyAsync("pause", MpvNode.of(paused)) } }
-
-    /** Exact seek (used on thumb release, chapter jump, bookmark jump). */
-    suspend fun seekAbsolute(seconds: Double) {
-        withLiveEngine { it.commandAsync(MpvNode.command("seek", seconds.coerceAtLeast(0.0), "absolute")) }
+    suspend fun togglePlayPause() {
+        ensureAudioFocus(AetherPlaybackEngine.isAudioOnly.value)
+        withLiveEngine { it.commandAsync(MpvNode.command("cycle", "pause")) }
     }
 
-    /** Ultra-fast keyframe seek for instantaneous drag/swipe scrubbing. */
-    suspend fun seekFastKeyframe(seconds: Double) {
-        withLiveEngine { it.commandAsync(MpvNode.command("seek", seconds.coerceAtLeast(0.0), "absolute+keyframes")) }
+    suspend fun setPaused(paused: Boolean) {
+        if (!paused) ensureAudioFocus(AetherPlaybackEngine.isAudioOnly.value)
+        withLiveEngine { it.setPropertyAsync("pause", MpvNode.of(paused)) }
     }
+
+    /** Exact seek in seconds on release / chapter jump / bookmark jump. */
+    fun seekExactNow(seconds: Double) {
+        val safe = seconds.coerceAtLeast(0.0)
+        withLiveEngine { it.command(arrayOf("seek", safe.toString(), "absolute+exact")) }
+    }
+
+    /** Fast keyframe seek in seconds during active drag/swipe. */
+    fun seekKeyframeNow(seconds: Double) {
+        val safe = seconds.coerceAtLeast(0.0)
+        withLiveEngine { it.command(arrayOf("seek", safe.toString(), "absolute+keyframes")) }
+    }
+
+    suspend fun seekAbsolute(seconds: Double) = seekExactNow(seconds)
+    suspend fun seekFastKeyframe(seconds: Double) = seekKeyframeNow(seconds)
 
     suspend fun seekRelative(deltaSeconds: Double) {
         withLiveEngine { it.commandAsync(MpvNode.command("seek", deltaSeconds, "relative")) }
@@ -604,12 +557,15 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         }
     }
 
-    /** Soft-clipped 200% software volume boost using trailing `alimiter` in [AudioDspBuilder]. */
+    /** Software boost only engaged above 100% (100% keeps native clean unity gain). */
     suspend fun setBoostVolume(percent: Int) {
-        val clamped = percent.coerceIn(0, 200)
+        val clamped = percent.coerceIn(100, 200)
         currentBoostVolume = clamped
-        withLiveEngine { it.setPropertyAsync("volume", MpvNode.of(clamped.toLong())) }
-        rebuildAudioFilterChain()
+        withLiveEngine {
+            it.setPropertyString("mute", "no")
+            it.setPropertyInt("volume", clamped)
+        }
+        applySafeAudioFilter()
     }
 
     suspend fun setAudioEqState(state: AudioEqState) {
@@ -622,13 +578,25 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
             }
             instance.setPropertyAsync("audio-channels", MpvNode.of(channels))
         }
-        rebuildAudioFilterChain()
+        applySafeAudioFilter()
     }
 
-    private suspend fun rebuildAudioFilterChain() {
+    /** Self-validating filter application: if `af` fails for any reason, immediately reset `af=""`! */
+    private fun applySafeAudioFilter() {
         val afValue = AudioDspBuilder.buildLavfiChain(currentAudioEq, currentBoostVolume)
-        if (!AudioDspBuilder.isValidFilterString(afValue)) return
-        withLiveEngine { it.setPropertyAsync("af", MpvNode.of(afValue)) }
+        if (!AudioDspBuilder.isValidFilterString(afValue)) {
+            withLiveEngine { it.setPropertyString("af", "") }
+            return
+        }
+        withLiveEngine { instance ->
+            val ok = runCatching {
+                instance.setPropertyString("af", afValue)
+                true
+            }.getOrDefault(false)
+            if (!ok) {
+                runCatching { instance.setPropertyString("af", "") }
+            }
+        }
     }
 
     suspend fun applyVideoEq(eq: VideoEqState) {
@@ -648,13 +616,11 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
                 if (surfaceAttached) instance.setPropertyAsync("vo", MpvNode.of("gpu-next"))
                 instance.setPropertyAsync("tone-mapping", MpvNode.of("bt.2446a"))
                 instance.setPropertyAsync("gamut-mapping-mode", MpvNode.of("perceptual"))
-                instance.setPropertyAsync("hdr-compute-peak", MpvNode.of("auto"))
                 instance.setPropertyAsync("scale", MpvNode.of("spline36"))
                 instance.setPropertyAsync("dscale", MpvNode.of("mitchell"))
                 instance.setPropertyAsync("cscale", MpvNode.of("spline36"))
             } else {
                 if (surfaceAttached) instance.setPropertyAsync("vo", MpvNode.of("gpu"))
-                instance.setPropertyAsync("scale", MpvNode.of("spline36"))
             }
             instance.setPropertyAsync("deband", MpvNode.of(deband))
         }
@@ -741,7 +707,6 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     fun getFrameDropCount(): Long = (withLiveEngine { it.getPropertyInt("frame-drop-count") } ?: 0).toLong()
     fun getDecoderFrameDropCount(): Long = (withLiveEngine { it.getPropertyInt("decoder-frame-drop-count") } ?: 0).toLong()
     fun getVoConfigured(): Boolean = (withLiveEngine { it.getPropertyInt("vo-configured") } ?: 0) > 0
-    fun getHwdecCurrent(): String = withLiveEngine { it.getPropertyString("hwdec-current") }.orEmpty()
 
     fun setVolumeDuckScale(factor: Float) {
         val target = (currentBoostVolume * factor).toInt().coerceIn(0, 200)
@@ -790,13 +755,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
 
         val instance = synchronized(lifecycleLock) {
             if (isInitializedFlag.get() && !isDestroyedFlag.get()) mpv else null
-        } ?: return VideoInfoSnapshot(
-            rawFilename = rawFilename,
-            filePath = filePath,
-            fileSize = formattedSize,
-            batteryTempC = tempStr,
-            isThermalHot = thermalHot,
-        )
+        } ?: return VideoInfoSnapshot(rawFilename = rawFilename, filePath = filePath, fileSize = formattedSize, batteryTempC = tempStr, isThermalHot = thermalHot)
 
         return runCatching {
             val w = instance.getPropertyInt("video-params/w") ?: 0
@@ -839,18 +798,12 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
                 isThermalHot = thermalHot,
                 fileSize = formattedSize,
             )
-        }.getOrDefault(
-            VideoInfoSnapshot(
-                rawFilename = rawFilename,
-                filePath = filePath,
-                fileSize = formattedSize,
-                batteryTempC = tempStr,
-                isThermalHot = thermalHot,
-            ),
-        )
+        }.getOrDefault(VideoInfoSnapshot(rawFilename = rawFilename, filePath = filePath, fileSize = formattedSize, batteryTempC = tempStr, isThermalHot = thermalHot))
     }
 
     override fun close() {
+        directFocusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }
+        directFocusRequest = null
         val instance: MPVLib? = synchronized(lifecycleLock) {
             if (isDestroyedFlag.getAndSet(true)) return@synchronized null
             isInitializedFlag.set(false)
@@ -868,8 +821,6 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
     }
 
     companion object {
-        private const val TAG = "MpvPlayerEngine"
-
         fun parseTrackList(node: MpvNode): List<TrackInfo> {
             val entries = node.list ?: return emptyList()
             return entries.mapNotNull { entry ->
@@ -894,12 +845,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
             return entries.mapIndexedNotNull { index, entry ->
                 val time = entry["time"]?.double ?: return@mapIndexedNotNull null
                 val title = entry["title"]?.string?.takeIf { it.isNotBlank() } ?: "Chapter ${index + 1}"
-                ChapterInfo(
-                    index = index,
-                    title = title,
-                    startSeconds = time,
-                    isSkipTarget = SeriesParser.isSkipChapterTitle(title),
-                )
+                ChapterInfo(index = index, title = title, startSeconds = time, isSkipTarget = SeriesParser.isSkipChapterTitle(title))
             }
         }
     }

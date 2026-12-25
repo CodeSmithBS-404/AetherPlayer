@@ -5,8 +5,11 @@ import com.aether.player.core.model.AudioEqState
 
 /**
  * Pure, unit-testable FFmpeg `lavfi` audiophile DSP filtergraph builder.
- * Guarantees valid syntax and ALWAYS places a transparent brickwall `alimiter`
- * **last** whenever gain or volume boost is applied so audio never crackles or clips.
+ *
+ * CRITICAL RELIABILITY RULES:
+ * - ZERO uncompiled filters (no `bs2b`, no `soxr`).
+ * - Default [AudioDspPreset.STUDIO_PURE] with flat EQ/boost returns `""` (empty chain = zero chance of silent audio!).
+ * - Always places a transparent brickwall `alimiter` **last** whenever any positive gain or boost > 100% is applied.
  */
 object AudioDspBuilder {
 
@@ -14,15 +17,13 @@ object AudioDspBuilder {
         val nodes = ArrayList<String>(16)
         var needsLimiter = boostVolumePercent > 100
 
-        // 1. Studio DSP Preset shaping (when not overridden by mono downmix)
+        // 1. Studio DSP Preset shaping (strictly universal built-in FFmpeg lavfi filters only!)
         when (state.dspPreset) {
             AudioDspPreset.STUDIO_PURE -> {
-                // Transparent reference: SoX 20-bit resampler + headroom limiter only
-                needsLimiter = true
+                // Clean passthrough: empty filter chain unless user adds boost/EQ below
             }
             AudioDspPreset.CINEMA_SPATIAL -> {
                 if (!state.monoDownmix) {
-                    nodes.add("bs2b=profile=cmoy")
                     nodes.add("extrastereo=m=1.18")
                 }
                 nodes.add("equalizer=f=65:width_type=o:width=1.2:g=2.5")
@@ -64,12 +65,12 @@ object AudioDspBuilder {
 
         // 4. Dedicated Bass Boost slider (0..10 -> 0..+6 dB @ 60 Hz)
         if (state.bassBoost > 0) {
-            val gainDb = (state.bassBoost.coerceIn(0, 10) * 0.6)
+            val gainDb = state.bassBoost.coerceIn(0, 10) * 0.6
             nodes.add("equalizer=f=60:width_type=o:width=1.1:g=${"%.1f".format(java.util.Locale.US, gainDb)}")
             needsLimiter = true
         }
 
-        // 5. Soundstage Width / Virtualizer slider (0..10 -> extrastereo 1.0..1.65)
+        // 5. Soundstage Width slider (0..10 -> extrastereo 1.0..1.65)
         if (state.soundstageWidth > 0 && !state.monoDownmix) {
             val mult = 1.0 + (state.soundstageWidth.coerceIn(0, 10) * 0.065)
             nodes.add("extrastereo=m=${"%.2f".format(java.util.Locale.US, mult)}")
@@ -87,17 +88,26 @@ object AudioDspBuilder {
             }
         }
 
-        // 7. ALWAYS put brickwall soft-clipping limiter LAST in the chain!
+        if (nodes.isEmpty()) {
+            // Even when volume boost > 100%, apply only alimiter when needed
+            return if (needsLimiter) {
+                "lavfi=[alimiter=level_in=1:level_out=0.95:limit=0.95:attack=5:release=50]"
+            } else {
+                ""
+            }
+        }
+
         if (needsLimiter) {
             nodes.add("alimiter=level_in=1:level_out=0.95:limit=0.95:attack=5:release=50")
         }
 
-        return if (nodes.isEmpty()) "" else "lavfi=[${nodes.joinToString(",")}]"
+        return "lavfi=[${nodes.joinToString(",")}]"
     }
 
-    /** Basic syntax validator ensuring balanced brackets/parens and zero empty stages. */
+    /** Basic syntax validator ensuring balanced brackets and zero uncompiled/empty stages. */
     fun isValidFilterString(af: String): Boolean {
         if (af.isEmpty()) return true
+        if (af.contains("bs2b", ignoreCase = true) || af.contains("soxr", ignoreCase = true)) return false
         if (!af.startsWith("lavfi=[") || !af.endsWith("]")) return false
         val inner = af.removePrefix("lavfi=[").removeSuffix("]")
         if (inner.isBlank() || inner.contains(",,") || inner.startsWith(",") || inner.endsWith(",")) return false

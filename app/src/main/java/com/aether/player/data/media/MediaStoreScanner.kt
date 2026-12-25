@@ -135,6 +135,8 @@ class MediaStoreScanner(private val contentResolver: ContentResolver) {
             add(MediaStore.Audio.Media.TITLE)
             add(MediaStore.Audio.Media.DISPLAY_NAME)
             add(MediaStore.Audio.Media.ARTIST)
+            add(MediaStore.Audio.Media.ALBUM)
+            add(MediaStore.Audio.Media.ALBUM_ID)
             add(MediaStore.Audio.Media.DURATION)
             add(MediaStore.Audio.Media.SIZE)
             add(MediaStore.Audio.Media.MIME_TYPE)
@@ -163,6 +165,8 @@ class MediaStoreScanner(private val contentResolver: ContentResolver) {
             val titleIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
             val displayNameIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
             val artistIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+            val albumIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+            val albumIdIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
             val durationIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
             val sizeIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
             val mimeIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
@@ -190,6 +194,9 @@ class MediaStoreScanner(private val contentResolver: ContentResolver) {
                 val title = if (rawTitle.isNotBlank()) rawTitle else displayName.substringBeforeLast('.')
                 val rawArtist = if (artistIdx >= 0) cursor.getString(artistIdx).orEmpty() else ""
                 val artist = if (rawArtist.equals("<unknown>", ignoreCase = true)) "" else rawArtist
+                val rawAlbum = if (albumIdx >= 0) cursor.getString(albumIdx).orEmpty() else ""
+                val album = if (rawAlbum.equals("<unknown>", ignoreCase = true)) "" else rawAlbum
+                val albumId = if (albumIdIdx >= 0) cursor.getLong(albumIdIdx).coerceAtLeast(0L) else 0L
                 val relPath = if (relPathIdx >= 0) cursor.getString(relPathIdx).orEmpty() else ""
                 val folderPath = when {
                     filePath.isNotBlank() -> File(filePath).parent ?: relPath.trimEnd('/')
@@ -216,6 +223,8 @@ class MediaStoreScanner(private val contentResolver: ContentResolver) {
                         dateModifiedSec = cursor.getLong(dateModifiedIdx),
                         isAudioOnly = true,
                         artist = artist,
+                        album = album,
+                        albumId = albumId,
                     ),
                 )
             }

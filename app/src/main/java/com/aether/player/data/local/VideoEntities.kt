@@ -40,6 +40,10 @@ data class VideoEntity(
     val isAudioOnly: Boolean = false,
     @ColumnInfo(name = "artist", defaultValue = "")
     val artist: String = "",
+    @ColumnInfo(name = "album", defaultValue = "")
+    val album: String = "",
+    @ColumnInfo(name = "album_id", defaultValue = "0")
+    val albumId: Long = 0L,
 )
 
 @Fts4(contentEntity = VideoEntity::class)

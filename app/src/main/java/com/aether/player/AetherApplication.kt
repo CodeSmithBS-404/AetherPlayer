@@ -10,16 +10,15 @@ import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.request.bitmapConfig
 import coil3.request.crossfade
-import coil3.video.VideoFrameDecoder
 import com.aether.player.core.crash.CrashLogger
 import com.aether.player.core.model.AppSettings
 import com.aether.player.core.shader.ShaderAssets
 import com.aether.player.data.local.AetherDatabase
 import com.aether.player.data.media.MediaStoreScanner
+import com.aether.player.data.media.PersistentThumbnailRepository
 import com.aether.player.data.prefs.UserPreferences
 import com.aether.player.data.repository.VideoRepository
 import com.aether.player.data.vault.VaultRepository
-import com.aether.player.player.AetherPlaybackEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,10 +41,9 @@ class AetherApplication : Application(), SingletonImageLoader.Factory {
     lateinit var vaultRepository: VaultRepository
         private set
 
-    /**
-     * In-memory snapshot updated by DataStore flow so `PlayerActivity.onCreate()`
-     * can read `defaultOrientation` / `upscalePreset` in 0 ms before Frame 1.
-     */
+    lateinit var thumbnailRepository: PersistentThumbnailRepository
+        private set
+
     @Volatile
     var latestSettings: AppSettings = AppSettings()
         private set
@@ -61,17 +59,13 @@ class AetherApplication : Application(), SingletonImageLoader.Factory {
         )
         userPreferences = UserPreferences(this)
         vaultRepository = VaultRepository(this, database.vaultDao())
+        thumbnailRepository = PersistentThumbnailRepository(this)
 
-        // Pre-extract bundled GLSL shaders & pre-warm AetherPlaybackEngine off main thread
-        // so Frame 1 launches instantaneously with zero cold-start delay!
+        // Zero blocking main-thread work! Only extract shaders & hydrate latestSettings asynchronously.
+        // Do NOT call MPVLib.create() during Application.onCreate() so Frame 1 opens in <100 ms.
         appScope.launch {
             ShaderAssets.ensureExtracted(this@AetherApplication)
-            val initial = runCatching { userPreferences.settings.first() }.getOrDefault(AppSettings())
-            latestSettings = initial
-            val engine = AetherPlaybackEngine.getOrCreateEngine(this@AetherApplication)
-            if (!engine.isReady) {
-                engine.initialize(initial)
-            }
+            latestSettings = runCatching { userPreferences.settings.first() }.getOrDefault(AppSettings())
         }
         appScope.launch {
             userPreferences.settings.collect { latestSettings = it }
@@ -79,19 +73,20 @@ class AetherApplication : Application(), SingletonImageLoader.Factory {
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
+        // Thumbnails are decoded once into filesDir/thumb_cache/*.jpg by PersistentThumbnailRepository,
+        // so Coil simply loads instant local JPEG files with zero VideoFrameDecoder overhead!
         return ImageLoader.Builder(context)
-            .components { add(VideoFrameDecoder.Factory()) }
             .bitmapConfig(Bitmap.Config.RGB_565)
             .crossfade(false)
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.20)
+                    .maxSizePercent(context, 0.22)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(cacheDir.resolve("video_thumbs"))
-                    .maxSizeBytes(150L * 1024L * 1024L)
+                    .directory(filesDir.resolve("coil_img_cache"))
+                    .maxSizeBytes(100L * 1024L * 1024L)
                     .build()
             }
             .build()

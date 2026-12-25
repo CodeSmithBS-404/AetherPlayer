@@ -3,9 +3,11 @@ package com.aether.player.player
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -19,13 +21,18 @@ import com.aether.player.core.model.DefaultOrientation
 import com.aether.player.core.model.VideoItem
 import com.aether.player.player.ui.PlayerScreen
 import com.aether.player.ui.theme.AetherTheme
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 
 /**
- * Dedicated zero-recreate Player Activity (`android:configChanges` covers rotation,
- * screen size, density, and UI mode). Computes orientation in `onCreate()` **before**
- * `setContent {}` renders Frame 1 using MediaStore/Room dimensions for 0 ms startup.
+ * Dedicated zero-recreate `singleTask` Player Activity (`android:configChanges` prevents
+ * tearing down `libmpv` on rotation). Routes physical Volume Up/Down keys cleanly to the
+ * floating right-side vertical volume capsule (0%–100% system + 101%–200% boost).
  */
 class PlayerActivity : ComponentActivity() {
+
+    private val _volumeKeyEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
+    val volumeKeyEvents = _volumeKeyEvents.asSharedFlow()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val app = application as AetherApplication
@@ -36,16 +43,16 @@ class PlayerActivity : ComponentActivity() {
         val height = intent.getIntExtra(EXTRA_HEIGHT, 0)
         val rotation = intent.getIntExtra(EXTRA_ROTATION, 0)
 
-        // Apply FLAG_SECURE immediately before rendering Frame 1 for Private Vault media
+        volumeControlStream = AudioManager.STREAM_MUSIC
+
         if (isVault) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
 
-        // 0 ms Pre-Launch Orientation before setContent{}!
-        if (isAudioOnly) {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        requestedOrientation = if (isAudioOnly) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         } else {
-            requestedOrientation = resolvePreLaunchOrientation(settings.defaultOrientation, width, height, rotation)
+            resolvePreLaunchOrientation(settings.defaultOrientation, width, height, rotation)
         }
 
         super.onCreate(savedInstanceState)
@@ -67,10 +74,25 @@ class PlayerActivity : ComponentActivity() {
                     uri = uri,
                     title = title,
                     isVault = isVault,
+                    volumeKeyEvents = volumeKeyEvents,
                     onBack = { finish() },
                     onGoHome = { finish() },
                 )
             }
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        return when (keyCode) {
+            KeyEvent.KEYCODE_VOLUME_UP -> {
+                _volumeKeyEvents.tryEmit(1)
+                true
+            }
+            KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                _volumeKeyEvents.tryEmit(-1)
+                true
+            }
+            else -> super.onKeyDown(keyCode, event)
         }
     }
 

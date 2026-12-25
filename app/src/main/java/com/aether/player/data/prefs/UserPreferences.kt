@@ -27,6 +27,7 @@ import com.aether.player.core.model.SortDirection
 import com.aether.player.core.model.UpscalePreset
 import com.aether.player.core.model.VideoQualityMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -50,13 +51,14 @@ class UserPreferences(private val context: Context) {
             autoMatchFrameRate = prefs[KEY_MATCH_FPS] ?: true,
             autoAdaptiveOrientation = prefs[KEY_ADAPTIVE_ORIENT] ?: true,
             defaultOrientation = enumOrDefault(prefs[KEY_DEFAULT_ORIENT], DefaultOrientation.AUTO_BY_RATIO),
-            videoQualityMode = enumOrDefault(prefs[KEY_QUALITY_MODE], VideoQualityMode.QUALITY),
-            upscalePreset = enumOrDefault(prefs[KEY_UPSCALE_PRESET], UpscalePreset.AI_BALANCED_HD),
+            videoQualityMode = enumOrDefault(prefs[KEY_QUALITY_MODE], VideoQualityMode.BATTERY_SAVER),
+            upscalePreset = enumOrDefault(prefs[KEY_UPSCALE_PRESET], UpscalePreset.OFF),
+            ambientModeEnabled = prefs[KEY_AMBIENT_MODE] ?: false,
             renderProfile = prefs[KEY_RENDER_PROFILE] ?: "auto",
-            debandEnabled = prefs[KEY_DEBAND] ?: true,
+            debandEnabled = prefs[KEY_DEBAND] ?: false,
             hwdecMode = enumOrDefault(prefs[KEY_HWDEC_MODE], HwDecMode.HW_PLUS),
             audioOutputMode = enumOrDefault(prefs[KEY_AO_MODE], AudioOutputMode.AUDIOTRACK),
-            audioDspPreset = enumOrDefault(prefs[KEY_AUDIO_DSP_PRESET], AudioDspPreset.CINEMA_SPATIAL),
+            audioDspPreset = enumOrDefault(prefs[KEY_AUDIO_DSP_PRESET], AudioDspPreset.STUDIO_PURE),
             oledAccent = enumOrDefault(prefs[KEY_OLED_ACCENT], OledAccent.CYAN),
             autoSkipIntroHint = prefs[KEY_SKIP_INTRO] ?: true,
             autoPlayNext = prefs[KEY_AUTO_PLAY_NEXT] ?: true,
@@ -94,6 +96,10 @@ class UserPreferences(private val context: Context) {
     suspend fun setDefaultOrientation(orient: DefaultOrientation) = edit { it[KEY_DEFAULT_ORIENT] = orient.name }
     suspend fun setVideoQualityMode(mode: VideoQualityMode) = edit { it[KEY_QUALITY_MODE] = mode.name }
     suspend fun setUpscalePreset(preset: UpscalePreset) = edit { it[KEY_UPSCALE_PRESET] = preset.name }
+    suspend fun setAmbientModeEnabled(enabled: Boolean) = edit { it[KEY_AMBIENT_MODE] = enabled }
+    suspend fun getLastMediaStoreVersion(): String =
+        context.aetherDataStore.data.map { it[KEY_MEDIASTORE_VERSION].orEmpty() }.firstOrNull().orEmpty()
+    suspend fun setLastMediaStoreVersion(version: String) = edit { it[KEY_MEDIASTORE_VERSION] = version }
     suspend fun setRenderProfile(profile: String) = edit { it[KEY_RENDER_PROFILE] = profile }
     suspend fun setDebandEnabled(enabled: Boolean) = edit { it[KEY_DEBAND] = enabled }
     suspend fun setHwDecMode(mode: HwDecMode) = edit { it[KEY_HWDEC_MODE] = mode.name }
@@ -289,6 +295,8 @@ class UserPreferences(private val context: Context) {
         val KEY_ADAPTIVE_ORIENT = booleanPreferencesKey("adaptive_orient")
         val KEY_DEFAULT_ORIENT = stringPreferencesKey("default_orient")
         val KEY_UPSCALE_PRESET = stringPreferencesKey("upscale_preset")
+        val KEY_AMBIENT_MODE = booleanPreferencesKey("ambient_mode")
+        val KEY_MEDIASTORE_VERSION = stringPreferencesKey("mediastore_version")
         val KEY_RENDER_PROFILE = stringPreferencesKey("render_profile")
         val KEY_ADAPTIVE_WEIGHTS = stringPreferencesKey("adaptive_orient_weights")
         val KEY_QUALITY_MODE = stringPreferencesKey("quality_mode")

@@ -88,6 +88,7 @@ data class PlayerUiState(
     val discoveredSubtitles: List<DiscoveredSubtitle> = emptyList(),
     val secondarySubTrackId: Int? = null,
     val chapters: List<ChapterInfo> = emptyList(),
+    val currentChapterIndex: Int = -1,
     val bookmarks: List<BookmarkItem> = emptyList(),
     val audioDelayMs: Long = 0L,
     val subDelayMs: Long = 0L,
@@ -97,10 +98,10 @@ data class PlayerUiState(
     val boostVolumePercent: Int = 100,
     val audioEq: AudioEqState = AudioEqState(),
     val videoEq: VideoEqState = VideoEqState(),
-    val upscalePreset: UpscalePreset = UpscalePreset.AI_BALANCED_HD,
-    val effectiveUpscalePreset: UpscalePreset = UpscalePreset.AI_BALANCED_HD,
+    val upscalePreset: UpscalePreset = UpscalePreset.OFF,
+    val effectiveUpscalePreset: UpscalePreset = UpscalePreset.OFF,
     val isCompareBypassActive: Boolean = false,
-    val debandEnabled: Boolean = true,
+    val debandEnabled: Boolean = false,
     val abLoop: AbLoopState = AbLoopState(),
     val sleepTimerMinutesLeft: Int? = null,
     val sleepAtEndOfVideo: Boolean = false,
@@ -128,6 +129,9 @@ data class PlayerUiState(
             val fpsPart = if (fps >= 1.0) "${fps.toInt()}fps" else ""
             return listOf(mode, up, fpsPart).filter { it.isNotEmpty() }.joinToString(" • ")
         }
+
+    val currentChapterTitle: String?
+        get() = chapters.firstOrNull { it.index == currentChapterIndex }?.title
 
     val speedLabel: String
         get() = if (speed == 1.0) "1.0x" else String.format(Locale.US, "%.2gx", speed)
@@ -326,6 +330,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
 
+            engine.resetVideoTrackAuto()
+            engine.ensureAudioFocus(audioOnly)
             engine.setSubMarginY(118)
             engine.loadFile(
                 sourceUriOrPath = videoItem?.contentUri ?: uri,
@@ -504,6 +510,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         viewModelScope.launch {
+            engine.currentChapterFlow().collect { idx ->
+                val ch = idx?.toInt() ?: -1
+                if (ch >= 0) _uiState.update { it.copy(currentChapterIndex = ch) }
+            }
+        }
+
+        viewModelScope.launch {
             engine.eventFlow().collect { event ->
                 when (event) {
                     is MpvPlayerEvent.FileLoaded -> {
@@ -628,7 +641,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             if (positionObserverJob?.isActive == true) return
             positionObserverJob = viewModelScope.launch {
                 engine.positionFlow().filterNotNull().collect { pos ->
-                    _positionSec.value = pos
+                    if (android.os.SystemClock.elapsedRealtime() >= seekLockUntilMs) {
+                        _positionSec.value = pos
+                    }
                     if (!_uiState.value.isAudioOnly) checkIntroSkipPrompt(pos)
                 }
             }
@@ -796,26 +811,54 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private var seekLockUntilMs: Long = 0L
+    private var lastKeyframeSeekMs: Long = 0L
+
     fun togglePlayPause() { viewModelScope.launch { engine.togglePlayPause(); scheduleAutoHide() } }
 
-    /** Exact seek on release / tap. */
+    /** Exact seek on release / tap with 450 ms settle lock preventing thumb snap-back. */
     fun seekTo(seconds: Double) {
-        _positionSec.value = seconds
-        viewModelScope.launch { engine.seekAbsolute(seconds); scheduleAutoHide() }
+        val safe = seconds.coerceIn(0.0, _uiState.value.durationSec.coerceAtLeast(seconds))
+        seekLockUntilMs = android.os.SystemClock.elapsedRealtime() + 450L
+        _positionSec.value = safe
+        viewModelScope.launch(Dispatchers.IO) {
+            engine.seekExactNow(safe)
+        }
+        scheduleAutoHide()
     }
 
-    /** Ultra-fast keyframe seek while dragging seekbar or swiping horizontally. */
+    /** Throttled keyframe seek (every 120 ms) while dragging seekbar or swiping horizontally. */
     fun seekFastKeyframe(seconds: Double) {
-        _positionSec.value = seconds
-        viewModelScope.launch { engine.seekFastKeyframe(seconds) }
+        val safe = seconds.coerceIn(0.0, _uiState.value.durationSec.coerceAtLeast(seconds))
+        val now = android.os.SystemClock.elapsedRealtime()
+        seekLockUntilMs = now + 300L
+        _positionSec.value = safe
+        if (now - lastKeyframeSeekMs < 120L) return
+        lastKeyframeSeekMs = now
+        viewModelScope.launch(Dispatchers.IO) {
+            engine.seekKeyframeNow(safe)
+        }
+    }
+
+    fun skipChapterBy(delta: Int) {
+        val list = _uiState.value.chapters
+        if (list.isEmpty()) return
+        val cur = _uiState.value.currentChapterIndex.coerceAtLeast(0)
+        val targetIdx = (cur + delta).coerceIn(0, list.lastIndex)
+        val ch = list[targetIdx]
+        _uiState.update { it.copy(currentChapterIndex = ch.index) }
+        seekTo(ch.startSeconds)
+        showToast(ch.title)
     }
 
     fun seekBy(deltaSeconds: Double) {
-        viewModelScope.launch {
+        val next = (_positionSec.value + deltaSeconds).coerceIn(0.0, _uiState.value.durationSec.coerceAtLeast(0.0).let { if (it > 0.0) it else Double.MAX_VALUE })
+        seekLockUntilMs = android.os.SystemClock.elapsedRealtime() + 400L
+        _positionSec.value = next
+        viewModelScope.launch(Dispatchers.IO) {
             engine.seekRelative(deltaSeconds)
-            _positionSec.value = (engine.getPositionSeconds() + deltaSeconds).coerceAtLeast(0.0)
-            scheduleAutoHide()
         }
+        scheduleAutoHide()
     }
 
     fun frameStepForward() { viewModelScope.launch { engine.frameStepForward(); _uiState.update { it.copy(isPaused = true) }; _positionSec.value = engine.getPositionSeconds() } }
@@ -848,9 +891,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { engine.setZoomScale(clamped) }
     }
 
+    fun toggleAmbientMode() {
+        val next = !_uiState.value.settings.ambientModeEnabled
+        viewModelScope.launch { prefs.setAmbientModeEnabled(next) }
+        showToast(if (next) "Ambient Mode ON" else "Ambient Mode OFF")
+    }
+
     fun setBoostVolumePercent(percent: Int) {
         val maxVol = if (_uiState.value.settings.volumeBoostEnabled) 200 else 100
-        val clamped = percent.coerceIn(0, maxVol)
+        // Software boost is strictly 100..200; 0..100 is handled by Android STREAM_MUSIC!
+        val clamped = percent.coerceIn(100, maxVol)
         _uiState.update { it.copy(boostVolumePercent = clamped) }
         viewModelScope.launch { engine.setBoostVolume(clamped) }
     }

@@ -712,8 +712,11 @@ fun SleepTimerSheet(
 @Composable
 fun ChapterAndBookmarksSheet(
     chapters: List<ChapterInfo>,
+    currentChapterIndex: Int,
     bookmarks: List<BookmarkItem>,
     onSelectChapter: (ChapterInfo) -> Unit,
+    onPrevChapter: () -> Unit,
+    onNextChapter: () -> Unit,
     onSelectBookmark: (BookmarkItem) -> Unit,
     onAddBookmark: () -> Unit,
     onDeleteBookmark: (Long) -> Unit,
@@ -730,7 +733,15 @@ fun ChapterAndBookmarksSheet(
                 FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("Chapters (${chapters.size})") })
                 FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("Bookmarks (${bookmarks.size})") })
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = onAddBookmark) {
+                if (tab == 0 && chapters.size > 1) {
+                    IconButton(onClick = onPrevChapter, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.SkipPrevious, "Previous Chapter", tint = Color.White)
+                    }
+                    IconButton(onClick = onNextChapter, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.SkipNext, "Next Chapter", tint = Color.White)
+                    }
+                }
+                IconButton(onClick = onAddBookmark, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.Rounded.BookmarkAdd, "Add Bookmark", tint = MaterialTheme.colorScheme.primary)
                 }
             }
@@ -740,12 +751,17 @@ fun ChapterAndBookmarksSheet(
                 } else {
                     LazyColumn {
                         items(chapters, key = { it.index }) { chapter ->
+                            val isCurrent = chapter.index == currentChapterIndex
                             Row(
-                                modifier = Modifier.fillMaxWidth().clickable { onSelectChapter(chapter) }.padding(horizontal = 20.dp, vertical = 14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent)
+                                    .clickable { onSelectChapter(chapter) }
+                                    .padding(horizontal = 20.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(Formatters.formatDurationSeconds(chapter.startSeconds), style = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.primary, fontFeatureSettings = "tnum"), modifier = Modifier.width(64.dp))
-                                Text(chapter.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                Text(chapter.title, style = MaterialTheme.typography.titleMedium.copy(color = if (isCurrent) MaterialTheme.colorScheme.primary else Color.White, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 if (chapter.isSkipTarget) {
                                     Text("SKIP", style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary), modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)).padding(horizontal = 6.dp, vertical = 2.dp))
                                 }

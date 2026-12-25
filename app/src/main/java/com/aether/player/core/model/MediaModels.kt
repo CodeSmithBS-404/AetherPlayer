@@ -66,7 +66,7 @@ enum class HwDecMode(val label: String, val mpvValue: String) {
 
 enum class VideoQualityMode(val label: String) {
     QUALITY("Quality (gpu-next HDR)"),
-    BATTERY_SAVER("Battery-Saver (gpu)"),
+    BATTERY_SAVER("Fast Default (gpu)"),
 }
 
 enum class UpscalePreset(
@@ -75,19 +75,19 @@ enum class UpscalePreset(
     val batteryTag: String,
     val tier: Int,
 ) {
+    OFF("Off (Instant Launch)", "Fastest startup · vo=gpu hardware path", "Lowest", 0),
+    AI_BALANCED_HD("AI Balanced HD", "gpu-next · FSR + CAS + spline36 chroma", "Low", 2),
+    AI_CINEMA("AI Cinema Super-Res", "gpu-next · FSRCNNX + KrigBilateral + CAS", "Medium", 3),
+    AI_ANIME("AI Anime Super-Res", "gpu-next · Anime4K Restore + x2 upscale", "High", 3),
     AI_AUTO("AI Auto (Smart Governor)", "Adapts shader tier to resolution & live FPS", "Auto", 3),
-    AI_BALANCED_HD("AI Balanced HD", "FSR + CAS + spline36 chroma (Recommended)", "Low", 2),
-    AI_CINEMA("AI Cinema Super-Res", "FSRCNNX + KrigBilateral + CAS detail", "Medium", 3),
-    AI_ANIME("AI Anime Super-Res", "Anime4K Restore + x2 line-art upscale", "High", 3),
-    OFF("Off (Battery Saver)", "Clean spline36 scaling only", "Lowest", 0),
 }
 
 enum class AudioDspPreset(
     val label: String,
     val subtitle: String,
 ) {
-    STUDIO_PURE("Studio Pure", "Flat reference · SoX 20-bit resampling"),
-    CINEMA_SPATIAL("Cinema Spatial", "Headphone crossfeed + wide stage + warm bass"),
+    STUDIO_PURE("Pure Direct", "Zero filters · guaranteed clean native audio"),
+    CINEMA_SPATIAL("Cinema Spatial", "Wide stereo stage + warm bass + limiter"),
     VOCAL_CLARITY_PRO("Vocal Clarity Pro", "Crisp dialogue presence + gentle leveling"),
     DEEP_BASS_HD("Deep Bass & Crisp HD", "Rich sub-bass shelf + airy highs + limiter"),
     NIGHT_MODE("Night Mode", "Dynamic compression for late-night movies"),
@@ -101,8 +101,8 @@ enum class DefaultOrientation(val label: String) {
 }
 
 enum class AudioOutputMode(val label: String, val mpvValue: String) {
-    AUDIOTRACK("AudioTrack", "audiotrack"),
-    OPENSLES("OpenSL ES", "opensles"),
+    AUDIOTRACK("AudioTrack", "audiotrack,opensles"),
+    OPENSLES("OpenSL ES", "opensles,audiotrack"),
 }
 
 enum class BackgroundPlayMode(val label: String) {
@@ -209,6 +209,8 @@ data class VideoItem(
     val lastPlayedMs: Long = 0L,
     val isAudioOnly: Boolean = false,
     val artist: String = "",
+    val album: String = "",
+    val albumId: Long = 0L,
     val cleanTitle: String = title,
     val titleLower: String = title.lowercase(),
     val extension: String = displayName.substringAfterLast('.', "").uppercase(),
@@ -232,13 +234,6 @@ data class FolderGroup(
 )
 
 @Immutable
-data class EpisodeItem(
-    val video: VideoItem,
-    val season: Int,
-    val episode: Int,
-)
-
-@Immutable
 data class SeriesGroup(
     val seriesName: String,
     val seasons: Map<Int, List<EpisodeItem>>,
@@ -246,6 +241,13 @@ data class SeriesGroup(
     val previewUri: String?,
     val newestDateSec: Long,
     val subtitleLabel: String = "",
+)
+
+@Immutable
+data class EpisodeItem(
+    val video: VideoItem,
+    val season: Int,
+    val episode: Int,
 )
 
 @Immutable
@@ -308,7 +310,7 @@ data class VideoEqState(
 @Immutable
 data class AudioEqState(
     val enabled: Boolean = false,
-    val dspPreset: AudioDspPreset = AudioDspPreset.CINEMA_SPATIAL,
+    val dspPreset: AudioDspPreset = AudioDspPreset.STUDIO_PURE,
     val nightMode: Boolean = false,
     val monoDownmix: Boolean = false,
     val stereoDownmix: Boolean = true,
@@ -393,13 +395,14 @@ data class AppSettings(
     val autoMatchFrameRate: Boolean = true,
     val autoAdaptiveOrientation: Boolean = true,
     val defaultOrientation: DefaultOrientation = DefaultOrientation.AUTO_BY_RATIO,
-    val videoQualityMode: VideoQualityMode = VideoQualityMode.QUALITY,
-    val upscalePreset: UpscalePreset = UpscalePreset.AI_BALANCED_HD,
+    val videoQualityMode: VideoQualityMode = VideoQualityMode.BATTERY_SAVER,
+    val upscalePreset: UpscalePreset = UpscalePreset.OFF,
+    val ambientModeEnabled: Boolean = false,
     val renderProfile: String = "auto",
-    val debandEnabled: Boolean = true,
+    val debandEnabled: Boolean = false,
     val hwdecMode: HwDecMode = HwDecMode.HW_PLUS,
     val audioOutputMode: AudioOutputMode = AudioOutputMode.AUDIOTRACK,
-    val audioDspPreset: AudioDspPreset = AudioDspPreset.CINEMA_SPATIAL,
+    val audioDspPreset: AudioDspPreset = AudioDspPreset.STUDIO_PURE,
     val oledAccent: OledAccent = OledAccent.CYAN,
     val autoSkipIntroHint: Boolean = true,
     val autoPlayNext: Boolean = true,

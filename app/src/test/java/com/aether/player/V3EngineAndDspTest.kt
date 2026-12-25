@@ -53,6 +53,22 @@ class V3EngineAndDspTest {
 
     @Test
     fun audioDspBuilder_buildsValidFiltergraphsWithTrailingLimiter() {
+        // Guaranteed clean baseline: STUDIO_PURE with flat EQ and 100% volume emits empty chain
+        val pureAf = AudioDspBuilder.buildLavfiChain(
+            AudioEqState(enabled = false, dspPreset = AudioDspPreset.STUDIO_PURE),
+            boostVolumePercent = 100,
+        )
+        assertEquals("", pureAf)
+        assertTrue(AudioDspBuilder.isValidFilterString(pureAf))
+
+        // Boost > 100% on STUDIO_PURE applies ONLY alimiter
+        val boostOnlyAf = AudioDspBuilder.buildLavfiChain(
+            AudioEqState(enabled = false, dspPreset = AudioDspPreset.STUDIO_PURE),
+            boostVolumePercent = 150,
+        )
+        assertTrue(AudioDspBuilder.isValidFilterString(boostOnlyAf))
+        assertTrue(boostOnlyAf.endsWith("alimiter=level_in=1:level_out=0.95:limit=0.95:attack=5:release=50]"))
+
         for (preset in AudioDspPreset.entries) {
             val state = AudioEqState(
                 enabled = true,
@@ -64,6 +80,8 @@ class V3EngineAndDspTest {
             )
             val af = AudioDspBuilder.buildLavfiChain(state, boostVolumePercent = 160)
             assertTrue("Invalid filtergraph for $preset: $af", AudioDspBuilder.isValidFilterString(af))
+            assertFalse("Uncompiled bs2b must not appear in $preset: $af", af.contains("bs2b", ignoreCase = true))
+            assertFalse("Uncompiled soxr must not appear in $preset: $af", af.contains("soxr", ignoreCase = true))
             assertTrue("Limiter must be last in filtergraph for $preset: $af", af.endsWith("alimiter=level_in=1:level_out=0.95:limit=0.95:attack=5:release=50]"))
         }
 
@@ -75,6 +93,10 @@ class V3EngineAndDspTest {
         assertTrue(AudioDspBuilder.isValidFilterString(monoAf))
         assertFalse("Mono must not apply bs2b", monoAf.contains("bs2b"))
         assertFalse("Mono must not apply extrastereo", monoAf.contains("extrastereo"))
+
+        // Validator must reject bs2b and soxr explicitly
+        assertFalse(AudioDspBuilder.isValidFilterString("lavfi=[bs2b=profile=cmoy]"))
+        assertFalse(AudioDspBuilder.isValidFilterString("lavfi=[aresample=resampler=soxr]"))
     }
 
     @Test

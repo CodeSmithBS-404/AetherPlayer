@@ -26,6 +26,8 @@ data class VideoWithProgressRow(
     @ColumnInfo(name = "date_modified_sec") val dateModifiedSec: Long,
     @ColumnInfo(name = "is_audio_only") val isAudioOnly: Boolean,
     @ColumnInfo(name = "artist") val artist: String,
+    @ColumnInfo(name = "album") val album: String,
+    @ColumnInfo(name = "album_id") val albumId: Long,
     @ColumnInfo(name = "position_ms") val positionMs: Long?,
     @ColumnInfo(name = "last_played_ms") val lastPlayedMs: Long?,
 )
