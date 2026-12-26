@@ -534,7 +534,7 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         target
     }
 
-    /** Non-looping forward chapter skip; forces immediate keyframe render when paused. */
+    /** Non-looping forward chapter skip; always seeks by validated timestamp (never `add chapter`). */
     fun skipToNextChapter(
         currentChapterIndex: Int,
         chapterCount: Int,
@@ -542,15 +542,9 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         isPaused: Boolean = cachedPaused,
     ): Boolean {
         if (chapterCount <= 1 || currentChapterIndex >= chapterCount - 1) return false
+        val safeTarget = targetStartSec ?: return false
         markChapterSkip()
-        if (targetStartSec != null) {
-            seekChapterTarget(targetStartSec, isPaused)
-        } else {
-            withLiveEngine { instance ->
-                instance.command(arrayOf("add", "chapter", "1"))
-                if (isPaused) instance.command(arrayOf("frame-step"))
-            }
-        }
+        seekChapterTarget(safeTarget, isPaused)
         return true
     }
 
@@ -569,28 +563,26 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
             }
             return false
         }
+        val safeTarget = targetStartSec ?: return false
         markChapterSkip()
-        if (targetStartSec != null) {
-            seekChapterTarget(targetStartSec, isPaused)
-        } else {
-            withLiveEngine { instance ->
-                instance.command(arrayOf("add", "chapter", "-1"))
-                if (isPaused) instance.command(arrayOf("frame-step"))
-            }
-        }
+        seekChapterTarget(safeTarget, isPaused)
         return true
     }
 
-    /** Seeks to a chapter timestamp; when paused, uses keyframe seek + frame-step so vo=gpu paints immediately. */
+    /** Safe timestamp-only chapter seek (guards NaN/Infinite and out-of-range duration; never crashes). */
     fun seekChapterTarget(targetStartSec: Double, isPaused: Boolean = cachedPaused) {
-        val safe = targetStartSec.coerceAtLeast(0.0)
-        if (isPaused) {
-            withLiveEngine { instance ->
-                instance.command(arrayOf("seek", safe.toString(), "absolute+keyframes"))
-                instance.command(arrayOf("frame-step"))
+        val safe = AutoChapterGenerator.clampChapterTarget(targetStartSec, cachedDurationSec)
+        val cmdTarget = String.format(Locale.US, "%.3f", safe)
+        withLiveEngine { instance ->
+            runCatching {
+                instance.command(arrayOf("seek", cmdTarget, "absolute+keyframes"))
+                if (isPaused) {
+                    instance.command(arrayOf("frame-step"))
+                }
+                cachedPositionSec = safe
+            }.onFailure { e ->
+                Log.w("AetherPlaybackEngine", "Safe chapter seek failed target=$cmdTarget: ${e.message}")
             }
-        } else {
-            seekExactNow(safe)
         }
     }
 
@@ -950,15 +942,22 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
             cancelVolumeRampLocked()
             setStringIfChanged(instance, "mute", "no")
             setStringIfChanged(instance, "aid", "auto")
-            // Briefly silence entry volume on video loads; PlaybackRestart fades curtain & ramps volume over 150ms
-            if (requireSurface) {
-                entryVolumeMuteActive = true
-                cachedVolume = 0
-                instance.setPropertyInt("volume", 0)
-            } else {
+            // Explicit audio-only vs video routing prevents Surface/VO crashes and idle GPU drain
+            if (!requireSurface) {
+                zeroVideoModeActive = true
+                setStringIfChanged(instance, "vid", "no")
+                setStringIfChanged(instance, "vo", "null")
                 entryVolumeMuteActive = false
                 cachedVolume = currentBoostVolume
                 instance.setPropertyInt("volume", currentBoostVolume)
+            } else {
+                zeroVideoModeActive = false
+                setStringIfChanged(instance, "vid", "auto")
+                setStringIfChanged(instance, "vo", activeVoName)
+                // Briefly silence entry volume on video loads; PlaybackRestart fades curtain & ramps volume over 150ms
+                entryVolumeMuteActive = true
+                cachedVolume = 0
+                instance.setPropertyInt("volume", 0)
             }
             // Only apply resume offset when > 5.0s so new/barely-started videos start cleanly at 0:00
             if (startSec > 5.0) {
@@ -1073,8 +1072,10 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
             uriString.startsWith("content://") -> {
                 val fd = runCatching {
                     appContext.contentResolver.openFileDescriptor(Uri.parse(uriString), "r")?.detachFd()
+                }.onFailure { e ->
+                    Log.w("AetherPlaybackEngine", "openFileDescriptor failed for $uriString: ${e.message}")
                 }.getOrNull()
-                if (fd != null && fd >= 0) "fdclose://$fd" else "local://$uriString"
+                if (fd != null && fd >= 0) "fdclose://$fd" else uriString
             }
             uriString.startsWith("file://") -> uriString.removePrefix("file://")
             else -> uriString
@@ -1230,17 +1231,19 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
         applySafeAudioFilter()
     }
 
-    /** Self-validating filter application: if `af` fails for any reason, immediately reset `af=""`! */
+    /** Self-validating filter application: if `af` fails or filter missing, reset `af=""` without muting/crashing. */
     private fun applySafeAudioFilter() {
         val afValue = AudioDspBuilder.buildLavfiChain(currentAudioEq, currentBoostVolume)
         if (!AudioDspBuilder.isValidFilterString(afValue)) {
-            withLiveEngine { it.setPropertyString("af", "") }
+            withLiveEngine { runCatching { it.setPropertyString("af", "") } }
             return
         }
         withLiveEngine { instance ->
             val ok = runCatching {
                 instance.setPropertyString("af", afValue)
                 true
+            }.onFailure { e ->
+                Log.w("AetherPlaybackEngine", "Skipping unsupported audio filter chain: ${e.message}")
             }.getOrDefault(false)
             if (!ok) {
                 runCatching { instance.setPropertyString("af", "") }
@@ -1570,10 +1573,23 @@ class MpvPlayerEngine(context: Context) : AutoCloseable {
 
         fun parseChapterList(node: MpvNode): List<ChapterInfo> {
             val entries = node.list ?: return emptyList()
+            val total = entries.size
             return entries.mapIndexedNotNull { index, entry ->
                 val time = entry["time"]?.double ?: return@mapIndexedNotNull null
-                val title = entry["title"]?.string?.takeIf { it.isNotBlank() } ?: "Chapter ${index + 1}"
-                ChapterInfo(index = index, title = title, startSeconds = time, isSkipTarget = SeriesParser.isSkipChapterTitle(title))
+                if (!time.isFinite() || time < 0.0) return@mapIndexedNotNull null
+                val rawTitle = entry["title"]?.string.orEmpty().trim()
+                val title = AutoChapterGenerator.formatChapterTitle(
+                    index = index,
+                    rawTitle = rawTitle,
+                    totalCount = total,
+                    isAutoGenerated = false,
+                )
+                ChapterInfo(
+                    index = index,
+                    title = title,
+                    startSeconds = time,
+                    isSkipTarget = SeriesParser.isSkipChapterTitle(rawTitle),
+                )
             }
         }
     }

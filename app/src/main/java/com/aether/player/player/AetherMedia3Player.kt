@@ -1,6 +1,7 @@
 package com.aether.player.player
 
 import android.content.Context
+import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -29,16 +30,35 @@ class AetherMedia3Player(
     private val onStopRequested: () -> Unit = {},
 ) : SimpleBasePlayer(looper) {
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var isReleasedFlag: Boolean = false
+
     @Volatile
     private var cachedArtworkBytes: ByteArray? = null
 
     fun setArtworkBytes(bytes: ByteArray?) {
-        cachedArtworkBytes = bytes
+        // Guard Binder IPC size limit (< 200 KB) to prevent TransactionTooLargeException
+        cachedArtworkBytes = bytes?.takeIf { it.isNotEmpty() && it.size <= MAX_ARTWORK_BYTES }
     }
 
-    /** Triggers a Media3 state push strictly on discrete state transitions. */
+    /** Triggers a Media3 state push strictly on the main Looper (never from JNI or Dispatchers.IO). */
     fun refreshState() {
-        invalidateState()
+        if (isReleasedFlag) return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (!isReleasedFlag) runCatching { invalidateState() }
+        } else {
+            mainHandler.post {
+                if (!isReleasedFlag) runCatching { invalidateState() }
+            }
+        }
+    }
+
+    override fun handleRelease(): ListenableFuture<*> {
+        isReleasedFlag = true
+        mainHandler.removeCallbacksAndMessages(null)
+        return Futures.immediateVoidFuture()
     }
 
     override fun getState(): State {
@@ -56,16 +76,9 @@ class AetherMedia3Player(
             metadataBuilder.setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
         }
 
-        val item = MediaItemData.Builder(snap.mediaKey.ifBlank { "aether_media" })
-            .setMediaItem(
-                MediaItem.Builder()
-                    .setMediaId(snap.mediaKey.ifBlank { "aether_media" })
-                    .setMediaMetadata(metadataBuilder.build())
-                    .build(),
-            )
-            .setDurationUs(if (snap.durationMs > 0L) snap.durationMs * 1000L else C.TIME_UNSET)
-            .setIsSeekable(snap.durationMs > 0L)
-            .build()
+        val hasActiveMedia = snap.isActive && snap.mediaKey.isNotBlank()
+        val safeDurationUs = if (snap.durationMs > 0L) snap.durationMs * 1000L else C.TIME_UNSET
+        val safePositionMs = snap.positionMs.coerceAtLeast(0L)
 
         val commandsBuilder = Player.Commands.Builder()
             .addAll(
@@ -79,30 +92,52 @@ class AetherMedia3Player(
                 Player.COMMAND_GET_METADATA,
                 Player.COMMAND_GET_TIMELINE,
             )
-        if (snap.hasNext) {
+        if (hasActiveMedia && snap.hasNext) {
             commandsBuilder.addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
         }
-        if (snap.hasPrevious) {
+        if (hasActiveMedia && snap.hasPrevious) {
             commandsBuilder.addAll(Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
         }
 
-        val playbackState = when {
-            !snap.isActive -> Player.STATE_IDLE
-            snap.isBuffering -> Player.STATE_BUFFERING
-            else -> Player.STATE_READY
+        if (!hasActiveMedia) {
+            return State.Builder()
+                .setAvailableCommands(commandsBuilder.build())
+                .setPlaylist(emptyList())
+                .setCurrentMediaItemIndex(C.INDEX_UNSET)
+                .setPlayWhenReady(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                .setPlaybackState(Player.STATE_IDLE)
+                .setContentPositionMs(0L)
+                .build()
         }
+
+        val item = MediaItemData.Builder(snap.mediaKey)
+            .setMediaItem(
+                MediaItem.Builder()
+                    .setMediaId(snap.mediaKey)
+                    .setMediaMetadata(metadataBuilder.build())
+                    .build(),
+            )
+            .setDurationUs(safeDurationUs)
+            .setIsSeekable(snap.durationMs > 0L)
+            .build()
+
+        val playbackState = if (snap.isBuffering) Player.STATE_BUFFERING else Player.STATE_READY
 
         return State.Builder()
             .setAvailableCommands(commandsBuilder.build())
-            .setPlaylist(if (snap.isActive) listOf(item) else emptyList())
-            .setCurrentMediaItemIndex(if (snap.isActive) 0 else C.INDEX_UNSET)
+            .setPlaylist(listOf(item))
+            .setCurrentMediaItemIndex(0)
             .setPlayWhenReady(snap.isPlaying, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
             .setPlaybackState(playbackState)
             .setPlaybackParameters(PlaybackParameters(snap.playbackSpeed.coerceIn(0.25f, 4.0f)))
-            .setContentPositionMs(snap.positionMs.coerceAtLeast(0L))
+            .setContentPositionMs(safePositionMs)
             .setSeekBackIncrementMs(10_000L)
             .setSeekForwardIncrementMs(10_000L)
             .build()
+    }
+
+    companion object {
+        private const val MAX_ARTWORK_BYTES = 200 * 1024
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {

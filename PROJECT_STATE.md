@@ -1,7 +1,7 @@
 # AetherPlayer — Project State
 
 **Last Updated:** 2026-12-26  
-**Current Version:** `4.2.0` (`versionCode = 126`)  
+**Current Version:** `4.2.1` (`versionCode = 127`)  
 **Architecture:** Media3 `1.11.2` + mpv `0.42` / `libplacebo` (`dev.jdtech.mpv.MPVLib`) + C++20 + Oboe `1.11.2` (`AetherEngineHost` persistent singleton)  
 **Canonical Application ID:** `com.codesmith.aetherplayer` (must remain unchanged across all builds to preserve in-place updates, permissions, and watch history)  
 **Namespace:** `com.aether.player`  
@@ -56,7 +56,14 @@
 ---
 
 ## 5. Build, ProfileInstaller, R8 & GitHub Releases
-- **Canonical Versioning:** Single source of truth in `app/build.gradle.kts` (`versionCode = 126`, `versionName = "4.2.0"`).
+- **Canonical Versioning:** Single source of truth in `app/build.gradle.kts` (`versionCode = 127`, `versionName = "4.2.1"`).
+- **Stability-First Bug-Fix Pass (`v4.2.1`):**
+  - **Media3 `SimpleBasePlayer` & Binder Safety:** `AetherMedia3Player.refreshState()` posts every `invalidateState()` strictly onto `Handler(Looper.getMainLooper())`; enforces `STATE_IDLE`/empty playlist when inactive and non-empty 1-item playlist when active; caps compressed JPEG artwork strictly `< 200 KB` (`<= 512x512`).
+  - **`libmpv` Audio-Only / FD URI / EQ Safety:** `MpvPlayerEngine.loadImmediate()` explicitly sets `vid=no` + `vo=null` for audio-only and restores `vid=auto` + `vo=activeVoName` for video; `content://` falls back cleanly from `fdclose://$fd` to raw URI on error; `applySafeAudioFilter()` resets `af=""` safely without muting or crashing.
+  - **Offline Auto-Chapters & Safe Clicks:** `AutoChapterGenerator.kt` converts non-`ARGB_8888` bitmaps (including `HARDWARE` / `RGB_565`) before native `AndroidBitmap_lockPixels` (and C++ `nativeAnalyzeFrameBitmap` enforces `ANDROID_BITMAP_FORMAT_RGBA_8888`). Removed `add chapter` fallback so chapter skips always use clamped timestamp seeks (`clampChapterTarget` guards `NaN`/`Infinite`/out-of-bounds). Added `formatChapterTitle` (`Chapter 1 · Opening`, `Chapter 2 · Scene 2`, ..., `Chapter N · Finale`, deduplicating embedded `"Chapter N"` prefixes).
+  - **Device Adaptive Brightness:** `PlayerScreen.kt` defaults strictly to `WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE` (`-1f`), never overrides brightness in Audio Player, separates extra-dim overlay (`extraDimFraction`), anchors the first left-side swipe to `Settings.System.SCREEN_BRIGHTNESS`, and restores `-1f` on exit.
+  - **Swipe-Down & Single-Source Mini-Player:** Added smooth `detectVerticalDragGestures` (`120.dp` threshold + spring snap-back) to `AudioPlayerView.kt`; bound `AudioMiniPlayerBar` and `LibraryScreen.showMiniPlayer` directly to `AetherEngineHost.mediaSnapshot`.
+  - Added `V421StabilityTest.kt` (title formatting, chapter clamping/bounds, adaptive brightness constant).
 - **mpv `0.42` + `libplacebo` Finalization (`v4.2.0`):**
   - Confirmed zero legacy `is.xyz.mpv.MPVLib` code, zero local `.aar` files, and zero duplicate prebuilt `libmpv.so` libraries; `io.github.midasvo:libmpv:1.5.1` (`minSdk = 26`) is the sole `libmpv` artifact with `pickFirsts += "**/libc++_shared.so"` guard in `app/build.gradle.kts`.
   - Fixed `MpvPlayerEngine.kt` initialization to match what is compiled into `libmpv-1.5.1.aar`: `gpu-context=android`, `gpu-api=opengl`, `opengl-es=yes`, `opengl-pbo=yes`, `vo=gpu-next` (`libplacebo`, automatic `vo=gpu` fallback), `tone-mapping=bt.2446a` (`hable` on `vo=gpu`), `hdr-compute-peak=no` (eliminates GLES compute-shader warnings), and `curl-enabled=no` (routes HTTP/HTTPS through FFmpeg without missing CA bundle errors).

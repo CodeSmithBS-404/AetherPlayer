@@ -46,7 +46,7 @@ class V31AutoChapterTest {
         val chapters = AutoChapterGenerator.detectChaptersFromSamples(samples, 600.0)
         assertEquals(4, chapters.size)
         assertEquals(0.0, chapters[0].startSeconds, 0.001)
-        assertEquals("Scene 1", chapters[0].title)
+        assertEquals("Chapter 1 · Opening", chapters[0].title)
         assertEquals(120.0, chapters[1].startSeconds, 0.001)
         assertEquals(260.0, chapters[2].startSeconds, 0.001)
         assertEquals(410.0, chapters[3].startSeconds, 0.001)
@@ -62,7 +62,7 @@ class V31AutoChapterTest {
         val chapters = AutoChapterGenerator.detectChaptersFromSamples(samples, 600.0)
         assertEquals(6, chapters.size)
         assertEquals(0.0, chapters[0].startSeconds, 0.001)
-        assertEquals("Chapter 1", chapters[0].title)
+        assertEquals("Chapter 1 · Opening", chapters[0].title)
         assertEquals(100.0, chapters[1].startSeconds, 0.001)
     }
 }

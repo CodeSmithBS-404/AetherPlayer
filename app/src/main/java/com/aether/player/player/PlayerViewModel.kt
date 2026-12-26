@@ -1557,14 +1557,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         else if (delta > 0) skipToNextChapter()
     }
 
-    /** Non-looping jump to the next chapter; shows a brief toast when already on the last chapter. */
+    /** Non-looping jump to the next chapter; validates index & clamps target safely. */
     fun skipToNextChapter() {
         val list = _uiState.value.chapters
         if (list.isEmpty()) return
-        val cur = _uiState.value.currentChapterIndex.coerceAtLeast(0)
-        if (cur < list.lastIndex) {
-            val target = list[cur + 1]
-            val safe = target.startSeconds.coerceIn(0.0, _uiState.value.durationSec.coerceAtLeast(target.startSeconds))
+        val curPos = list.indexOfFirst { it.index == _uiState.value.currentChapterIndex }
+            .takeIf { it >= 0 } ?: _uiState.value.currentChapterIndex.coerceIn(0, list.lastIndex)
+        if (curPos < list.lastIndex) {
+            val nextIdx = curPos + 1
+            val safe = AutoChapterGenerator.resolveChapterTargetSafe(list, nextIdx, _uiState.value.durationSec) ?: return
+            val target = list[nextIdx]
             val pausedNow = _uiState.value.isPaused
             lastChapterSkipElapsedMs = android.os.SystemClock.elapsedRealtime()
             seekLockUntilMs = 0L
@@ -1578,7 +1580,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             viewModelScope.launch(Dispatchers.IO) {
-                engine.skipToNextChapter(currentChapterIndex = cur, chapterCount = list.size, targetStartSec = safe, isPaused = pausedNow)
+                engine.skipToNextChapter(currentChapterIndex = curPos, chapterCount = list.size, targetStartSec = safe, isPaused = pausedNow)
             }
             AetherEngineHost.onSeekCompleted((safe * 1000.0).toLong(), isPlaying = !pausedNow)
             showToast(target.title)
@@ -1592,11 +1594,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun skipToPreviousChapter() {
         val list = _uiState.value.chapters
         if (list.isEmpty()) return
-        val cur = _uiState.value.currentChapterIndex.coerceAtLeast(0)
+        val curPos = list.indexOfFirst { it.index == _uiState.value.currentChapterIndex }
+            .takeIf { it >= 0 } ?: _uiState.value.currentChapterIndex.coerceIn(0, list.lastIndex)
         val pausedNow = _uiState.value.isPaused
-        if (cur > 0) {
-            val target = list[cur - 1]
-            val safe = target.startSeconds.coerceIn(0.0, _uiState.value.durationSec.coerceAtLeast(target.startSeconds))
+        if (curPos > 0) {
+            val prevIdx = curPos - 1
+            val safe = AutoChapterGenerator.resolveChapterTargetSafe(list, prevIdx, _uiState.value.durationSec) ?: return
+            val target = list[prevIdx]
             lastChapterSkipElapsedMs = android.os.SystemClock.elapsedRealtime()
             seekLockUntilMs = 0L
             isUserDraggingSeekBar = false
@@ -1609,7 +1613,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             viewModelScope.launch(Dispatchers.IO) {
-                engine.skipToPreviousChapter(currentChapterIndex = cur, targetStartSec = safe, isPaused = pausedNow)
+                engine.skipToPreviousChapter(currentChapterIndex = curPos, targetStartSec = safe, isPaused = pausedNow)
             }
             AetherEngineHost.onSeekCompleted((safe * 1000.0).toLong(), isPlaying = !pausedNow)
             showToast(target.title)
@@ -1629,7 +1633,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 viewModelScope.launch(Dispatchers.IO) {
-                    engine.skipToPreviousChapter(currentChapterIndex = 0, currentPositionSec = pos, isPaused = pausedNow)
+                    engine.skipToPreviousChapter(currentChapterIndex = 0, currentPositionSec = pos, targetStartSec = 0.0, isPaused = pausedNow)
                 }
                 AetherEngineHost.onSeekCompleted(0L, isPlaying = !pausedNow)
                 showToast(list.first().title)
@@ -1641,17 +1645,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun jumpToChapter(chapter: ChapterInfo) {
-        val safe = chapter.startSeconds.coerceIn(0.0, _uiState.value.durationSec.coerceAtLeast(chapter.startSeconds))
+        val list = _uiState.value.chapters
+        val safe = AutoChapterGenerator.clampChapterTarget(chapter.startSeconds, _uiState.value.durationSec)
+        val validIndex = list.indexOfFirst { it.index == chapter.index }.takeIf { it >= 0 }?.let { list[it].index } ?: chapter.index
         val pausedNow = _uiState.value.isPaused
         lastChapterSkipElapsedMs = android.os.SystemClock.elapsedRealtime()
         engine.markChapterSkip()
-        // Never let a stale seekLockUntilMs or isSeeking guard freeze the scrubber on chapter jump
         seekLockUntilMs = 0L
         isUserDraggingSeekBar = false
         _positionSec.value = safe
         _uiState.update {
             it.copy(
-                currentChapterIndex = chapter.index,
+                currentChapterIndex = validIndex,
                 currentPositionSec = safe,
                 seekJumpSeq = it.seekJumpSeq + 1L,
             )

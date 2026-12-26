@@ -123,7 +123,10 @@ fun PlayerScreen(
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val maxSysVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
 
-    var brightnessLevel by remember { mutableFloatStateOf(0.55f) }
+    // Default strictly to device Adaptive Brightness (BRIGHTNESS_OVERRIDE_NONE = -1f)
+    var brightnessLevel by remember { mutableFloatStateOf(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) }
+    var extraDimFraction by remember { mutableFloatStateOf(0f) }
+    var manualBrightnessActive by remember { mutableStateOf(false) }
     var showBrightnessBar by remember { mutableStateOf(false) }
     var lastBrightnessEventAt by remember { mutableLongStateOf(0L) }
 
@@ -247,10 +250,15 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(brightnessLevel) {
+    // Audio Player ALWAYS uses device Adaptive Brightness; Video only overrides after explicit left-side swipe
+    LaunchedEffect(brightnessLevel, manualBrightnessActive, state.isAudioOnly) {
         val window = activity?.window ?: return@LaunchedEffect
         val lp = window.attributes
-        lp.screenBrightness = brightnessLevel.coerceIn(0.01f, 1.0f)
+        lp.screenBrightness = if (state.isAudioOnly || !manualBrightnessActive) {
+            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        } else {
+            brightnessLevel.coerceIn(0.01f, 1.0f)
+        }
         window.attributes = lp
     }
 
@@ -367,7 +375,13 @@ fun PlayerScreen(
                     var mode = 0
                     val startX = down.position.x
                     val startY = down.position.y
-                    val startBrightness = brightnessLevel
+                    val startBrightness = if (manualBrightnessActive) {
+                        brightnessLevel - extraDimFraction
+                    } else {
+                        runCatching {
+                            android.provider.Settings.System.getInt(context.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f
+                        }.getOrDefault(0.5f).coerceIn(0.05f, 1.0f)
+                    }
                     val startSysNorm = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxSysVolume
                     val startCombinedVol = startSysNorm + (state.boostVolumePercent - 100).coerceAtLeast(0) / 100f
                     val startPosSec = viewModel.positionSec.value
@@ -405,8 +419,15 @@ fun PlayerScreen(
                         }
                         when (mode) {
                             1 -> {
-                                val next = (startBrightness + dy / (height * 0.7f)).coerceIn(-0.45f, 1.0f)
-                                brightnessLevel = next
+                                manualBrightnessActive = true
+                                val raw = (startBrightness + dy / (height * 0.7f)).coerceIn(-0.45f, 1.0f)
+                                if (raw >= 0.01f) {
+                                    brightnessLevel = raw
+                                    extraDimFraction = 0f
+                                } else {
+                                    brightnessLevel = 0.01f
+                                    extraDimFraction = (-raw).coerceIn(0f, 0.45f)
+                                }
                                 showBrightnessBar = true
                                 lastBrightnessEventAt = System.currentTimeMillis()
                                 change.consume()
@@ -510,8 +531,8 @@ fun PlayerScreen(
             Box(modifier = Modifier.fillMaxSize().background(OledBlack))
         }
 
-        if (brightnessLevel < 0f) {
-            val dimAlpha = ((-brightnessLevel) / 0.45f * 0.78f).coerceIn(0f, 0.78f)
+        if (!state.isAudioOnly && extraDimFraction > 0f) {
+            val dimAlpha = (extraDimFraction / 0.45f * 0.78f).coerceIn(0f, 0.78f)
             Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = dimAlpha)))
         }
 
@@ -675,7 +696,8 @@ fun PlayerScreen(
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 82.dp),
         ) {
-            val pct = (((brightnessLevel + 0.45f) / 1.45f) * 100).toInt().coerceIn(0, 100)
+            val combined = if (extraDimFraction > 0f) -extraDimFraction else brightnessLevel.coerceAtLeast(0f)
+            val pct = (((combined + 0.45f) / 1.45f) * 100).toInt().coerceIn(0, 100)
             UpperCenterThickBarOverlay(
                 label = "Brightness",
                 percentText = "$pct%",

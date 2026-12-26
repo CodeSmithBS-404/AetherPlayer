@@ -211,10 +211,17 @@ class AetherMediaPlaybackService : MediaSessionService() {
         } else {
             src
         }
-        ByteArrayOutputStream().use { out ->
-            scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
-            out.toByteArray()
+        // Step JPEG quality down to stay strictly under 200 KB (avoids Binder TransactionTooLargeException)
+        var bytes: ByteArray = ByteArray(0)
+        for (q in intArrayOf(85, 70, 55, 40)) {
+            bytes = ByteArrayOutputStream().use { out ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
+                out.toByteArray()
+            }
+            if (bytes.size <= 200 * 1024) break
         }
+        if (scaled !== src && !scaled.isRecycled) scaled.recycle()
+        bytes.takeIf { it.isNotEmpty() && it.size <= 200 * 1024 }
     }.getOrNull()
 
     private fun buildOpenActivePlayerIntent(): PendingIntent {

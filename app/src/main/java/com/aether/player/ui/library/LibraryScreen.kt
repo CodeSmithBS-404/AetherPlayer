@@ -173,7 +173,8 @@ fun LibraryScreen(
     val musicListState = rememberLazyListState()
     val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
 
-    val showMiniPlayer = (audioState.currentTrack != null || (!isAudioOnly && isBgMode && activeMediaKey.isNotBlank())) && !audioState.isExpanded
+    val hostSnapshot by AetherEngineHost.mediaSnapshot.collectAsStateWithLifecycle()
+    val showMiniPlayer = (hostSnapshot.isActive || audioState.currentTrack != null || (!isAudioOnly && isBgMode && activeMediaKey.isNotBlank())) && !audioState.isExpanded
 
     val deleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {

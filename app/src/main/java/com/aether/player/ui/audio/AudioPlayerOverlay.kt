@@ -65,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -99,8 +100,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Persistent Docked Mini-Player Bar shown for **BOTH** Music playback AND Background Video Audio.
- * Tapping restores `PlayerActivity` (for background video) or expands the full Audio UI (for music).
+ * Persistent Docked Mini-Player Bar bound directly to [AetherEngineHost.mediaSnapshot]
+ * (single source of truth for **BOTH** Audio and Background Video playback).
+ * Tapping expands immediately back into the active full-screen Audio or Video Player.
  */
 @Composable
 fun AudioMiniPlayerBar(
@@ -110,31 +112,54 @@ fun AudioMiniPlayerBar(
     val thumbRepo = remember(context) { (context.applicationContext as AetherApplication).thumbnailRepository }
     val thumbVersion by thumbRepo.readyVersion.collectAsStateWithLifecycle()
     val queueState by AudioQueueManager.state.collectAsStateWithLifecycle()
-    val isPlaying by AetherPlaybackEngine.isPlaying.collectAsStateWithLifecycle()
-    val isAudioOnly by AetherPlaybackEngine.isAudioOnly.collectAsStateWithLifecycle()
-    val isBgMode by AetherPlaybackEngine.isBackgroundMode.collectAsStateWithLifecycle()
-    val activeTitle by AetherPlaybackEngine.activeTitle.collectAsStateWithLifecycle()
-    val activeMediaKey by AetherPlaybackEngine.activeMediaKey.collectAsStateWithLifecycle()
-    val activeUri by AetherPlaybackEngine.activeUri.collectAsStateWithLifecycle()
-    val activeThumbUri by AetherPlaybackEngine.activeThumbUri.collectAsStateWithLifecycle()
-    val isVault by AetherPlaybackEngine.isActiveVault.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
+    val snap by AetherEngineHost.mediaSnapshot.collectAsStateWithLifecycle()
+    val legacyPlaying by AetherPlaybackEngine.isPlaying.collectAsStateWithLifecycle()
+    val legacyAudioOnly by AetherPlaybackEngine.isAudioOnly.collectAsStateWithLifecycle()
+    val legacyBgMode by AetherPlaybackEngine.isBackgroundMode.collectAsStateWithLifecycle()
+    val legacyTitle by AetherPlaybackEngine.activeTitle.collectAsStateWithLifecycle()
+    val legacyMediaKey by AetherPlaybackEngine.activeMediaKey.collectAsStateWithLifecycle()
+    val legacyUri by AetherPlaybackEngine.activeUri.collectAsStateWithLifecycle()
+    val legacyThumbUri by AetherPlaybackEngine.activeThumbUri.collectAsStateWithLifecycle()
+    val legacyVault by AetherPlaybackEngine.isActiveVault.collectAsStateWithLifecycle()
 
-    val isVideoBgActive = !isAudioOnly && isBgMode && activeMediaKey.isNotBlank()
+    val isActive = snap.isActive || (legacyBgMode && legacyMediaKey.isNotBlank()) || queueState.currentTrack != null
+    if (!isActive) return
+
+    val isPlaying = if (snap.isActive) snap.isPlaying else legacyPlaying
+    val isAudioOnly = if (snap.isActive) snap.isAudioOnly else legacyAudioOnly
+    val isVideoBgActive = !isAudioOnly
+    val mediaKey = snap.mediaKey.ifBlank { legacyMediaKey }
+    val mediaUri = snap.uri.ifBlank { legacyUri }
+    val isVault = if (snap.isActive) snap.isVault else legacyVault
     val track = queueState.currentTrack
-    if (track == null && !isVideoBgActive) return
 
-    val displayTitle = if (isVideoBgActive) activeTitle else track!!.cleanTitle.ifBlank { track.title }
-    val displaySubtitle = if (isVideoBgActive) "Background Video · Tap to return" else track!!.artist.ifBlank { track.folderName }
+    val displayTitle = when {
+        snap.isActive && snap.title.isNotBlank() -> snap.title
+        isVideoBgActive && legacyTitle.isNotBlank() -> legacyTitle
+        track != null -> track.cleanTitle.ifBlank { track.title }
+        else -> "Now Playing"
+    }
+    val displaySubtitle = when {
+        isVideoBgActive -> if (isPlaying) "Background Video · Tap to return" else "Paused · Tap to return"
+        snap.artist.isNotBlank() -> snap.artist
+        track?.artist?.isNotBlank() == true -> track.artist
+        track?.folderName?.isNotBlank() == true -> track.folderName
+        else -> "Aether Audio · Tap to open"
+    }
 
-    val artworkFile = remember(isVideoBgActive, activeThumbUri, track?.albumId, thumbVersion) {
-        if (isVideoBgActive) thumbRepo.peekVideoThumbnail(activeThumbUri)
+    val liveArtworkBitmap = snap.artworkBitmap?.takeIf { !it.isRecycled }
+    val artworkFile = remember(isVideoBgActive, legacyThumbUri, track?.albumId, thumbVersion, liveArtworkBitmap) {
+        if (liveArtworkBitmap != null) null
+        else if (isVideoBgActive) thumbRepo.peekVideoThumbnail(mediaUri.ifBlank { legacyThumbUri })
         else track?.albumId?.let { thumbRepo.getCachedAlbumArt(it) }
     }
 
     // Lightweight progress fraction while mini-player is visible
     var progress by remember { mutableDoubleStateOf(0.0) }
-    LaunchedEffect(activeMediaKey, isPlaying) {
+    LaunchedEffect(mediaKey, isPlaying, snap.durationMs, snap.positionMs) {
+        if (snap.durationMs > 500L) {
+            progress = (snap.positionMs.toDouble() / snap.durationMs.toDouble()).coerceIn(0.0, 1.0)
+        }
         while (isActive) {
             val engine = AetherPlaybackEngine.getEngineOrNull()
             if (engine != null && engine.isReady) {
@@ -153,22 +178,14 @@ fun AudioMiniPlayerBar(
             .background(Color(0xF0151A26))
             .border(0.5.dp, OledBorder, RoundedCornerShape(18.dp))
             .clickable {
-                if (isVideoBgActive) {
+                if (mediaKey.isNotBlank() && mediaUri.isNotBlank()) {
                     PlayerActivity.launchStream(
                         context = context,
-                        uri = activeUri,
-                        title = activeTitle,
+                        uri = mediaUri,
+                        title = displayTitle,
+                        isAudioOnly = isAudioOnly,
                         isVault = isVault,
-                        mediaKey = activeMediaKey,
-                    )
-                } else if (activeMediaKey.isNotBlank() && activeUri.isNotBlank()) {
-                    PlayerActivity.launchStream(
-                        context = context,
-                        uri = activeUri,
-                        title = activeTitle,
-                        isAudioOnly = true,
-                        isVault = isVault,
-                        mediaKey = activeMediaKey,
+                        mediaKey = mediaKey,
                     )
                 } else {
                     AudioQueueManager.expandFullPlayer()
@@ -186,7 +203,18 @@ fun AudioMiniPlayerBar(
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (artworkFile != null) {
+                if (liveArtworkBitmap != null) {
+                    androidx.compose.foundation.Image(
+                        bitmap = liveArtworkBitmap.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (isVideoBgActive) {
+                        Box(Modifier.fillMaxSize().background(Color(0x55000000)))
+                        Icon(Icons.Rounded.Headphones, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    }
+                } else if (artworkFile != null) {
                     val cacheKey = "audio_mini_${artworkFile.name}"
                     val req = remember(cacheKey, artworkFile.absolutePath) {
                         ImageRequest.Builder(context)
@@ -219,19 +247,13 @@ fun AudioMiniPlayerBar(
                 Text(displaySubtitle, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             IconButton(
-                onClick = {
-                    scope.launch {
-                        val engine = AetherPlaybackEngine.getEngineOrNull() ?: return@launch
-                        engine.togglePlayPause()
-                        AetherPlaybackEngine.updatePlaying(!isPlaying)
-                    }
-                },
+                onClick = { AetherEngineHost.togglePlayPause(context) },
                 modifier = Modifier.size(34.dp),
             ) {
                 Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pause", tint = Color.White)
             }
-            if (!isVideoBgActive && queueState.hasNext) {
-                IconButton(onClick = { AudioQueueManager.playNext(context) }, modifier = Modifier.size(34.dp)) {
+            if (snap.hasNext || (!isVideoBgActive && queueState.hasNext)) {
+                IconButton(onClick = { AetherEngineHost.skipNext(context) }, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.Rounded.SkipNext, "Next", tint = Color.White)
                 }
             }

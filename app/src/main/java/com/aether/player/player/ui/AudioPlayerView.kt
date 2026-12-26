@@ -1,9 +1,13 @@
 package com.aether.player.player.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,13 +57,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aether.player.core.model.QueueRepeatMode
 import com.aether.player.core.util.Formatters
@@ -100,12 +109,45 @@ fun AudioPlayerView(
     var dragging by remember { mutableStateOf(false) }
     var dragPosSec by remember { mutableFloatStateOf(0f) }
 
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val dismissThresholdPx = remember(density) { with(density) { 120.dp.toPx() } }
+    val dragOffsetY = remember { Animatable(0f) }
+
     val safeDur = state.durationSec.coerceAtLeast(1.0)
     val displayPos = if (dragging) dragPosSec.toDouble() else livePos.coerceIn(0.0, safeDur)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationY = dragOffsetY.value.coerceAtLeast(0f)
+                val progress = (dragOffsetY.value / (dismissThresholdPx * 3f)).coerceIn(0f, 0.25f)
+                alpha = 1f - progress
+            }
+            .pointerInput(dismissThresholdPx) {
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        if (dragOffsetY.value >= dismissThresholdPx) {
+                            onMinimize()
+                        } else {
+                            scope.launch {
+                                dragOffsetY.animateTo(
+                                    0f,
+                                    spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+                                )
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch { dragOffsetY.animateTo(0f, spring()) }
+                    },
+                    onVerticalDrag = { _, dragAmount ->
+                        val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
+                        scope.launch { dragOffsetY.snapTo(next) }
+                    },
+                )
+            }
             .background(QuantumObsidianBlack)
             .statusBarsPadding()
             .navigationBarsPadding(),

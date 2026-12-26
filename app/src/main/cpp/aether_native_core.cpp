@@ -239,7 +239,8 @@ Java_com_aether_player_core_nativebridge_AetherNativeBridge_nativeAnalyzeFrameBi
 
     AndroidBitmapInfo info{};
     if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
-        info.width == 0 || info.height == 0) {
+        info.width == 0 || info.height == 0 ||
+        info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) {
         jfloatArray empty = env->NewFloatArray(3);
         if (empty != nullptr) env->SetFloatArrayRegion(empty, 0, 3, result);
         return empty;
@@ -261,35 +262,18 @@ Java_com_aether_player_core_nativebridge_AetherNativeBridge_nativeAnalyzeFrameBi
     double lumaSum = 0.0;
     int64_t count = 0;
 
-    if (info.format == ANDROID_BITMAP_FORMAT_RGBA_8888) {
-        const auto* base = static_cast<const uint8_t*>(addr);
-        for (int32_t y = yStart; y < yEnd; ++y) {
-            const auto* row = reinterpret_cast<const uint32_t*>(base + static_cast<size_t>(y) * info.stride);
-            for (int32_t x = 0; x < w; ++x) {
-                const uint32_t px = row[x];
-                const float r = static_cast<float>(px & 0xFFu) * (1.0f / 255.0f);
-                const float g = static_cast<float>((px >> 8) & 0xFFu) * (1.0f / 255.0f);
-                const float b = static_cast<float>((px >> 16) & 0xFFu) * (1.0f / 255.0f);
-                const float luma = std::clamp(0.2126f * r + 0.7152f * g + 0.0722f * b, 0.0f, 1.0f);
-                lumaSum += static_cast<double>(luma);
-                hist[std::min(15, static_cast<int>(luma * 16.0f))] += 1.0f;
-                ++count;
-            }
-        }
-    } else if (info.format == ANDROID_BITMAP_FORMAT_RGB_565) {
-        const auto* base = static_cast<const uint8_t*>(addr);
-        for (int32_t y = yStart; y < yEnd; ++y) {
-            const auto* row = reinterpret_cast<const uint16_t*>(base + static_cast<size_t>(y) * info.stride);
-            for (int32_t x = 0; x < w; ++x) {
-                const uint16_t px = row[x];
-                const float r = static_cast<float>((px >> 11) & 0x1Fu) * (1.0f / 31.0f);
-                const float g = static_cast<float>((px >> 5) & 0x3Fu) * (1.0f / 63.0f);
-                const float b = static_cast<float>(px & 0x1Fu) * (1.0f / 31.0f);
-                const float luma = std::clamp(0.2126f * r + 0.7152f * g + 0.0722f * b, 0.0f, 1.0f);
-                lumaSum += static_cast<double>(luma);
-                hist[std::min(15, static_cast<int>(luma * 16.0f))] += 1.0f;
-                ++count;
-            }
+    const auto* base = static_cast<const uint8_t*>(addr);
+    for (int32_t y = yStart; y < yEnd; ++y) {
+        const auto* row = reinterpret_cast<const uint32_t*>(base + static_cast<size_t>(y) * info.stride);
+        for (int32_t x = 0; x < w; ++x) {
+            const uint32_t px = row[x];
+            const float r = static_cast<float>(px & 0xFFu) * (1.0f / 255.0f);
+            const float g = static_cast<float>((px >> 8) & 0xFFu) * (1.0f / 255.0f);
+            const float b = static_cast<float>((px >> 16) & 0xFFu) * (1.0f / 255.0f);
+            const float luma = std::clamp(0.2126f * r + 0.7152f * g + 0.0722f * b, 0.0f, 1.0f);
+            lumaSum += static_cast<double>(luma);
+            hist[std::min(15, static_cast<int>(luma * 16.0f))] += 1.0f;
+            ++count;
         }
     }
 

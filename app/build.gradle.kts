@@ -20,8 +20,8 @@ android {
         applicationId = "com.codesmith.aetherplayer"
         minSdk = 26
         targetSdk = 37
-        versionCode = 126
-        versionName = "4.2.0"
+        versionCode = 127
+        versionName = "4.2.1"
 
         externalNativeBuild {
             cmake {
